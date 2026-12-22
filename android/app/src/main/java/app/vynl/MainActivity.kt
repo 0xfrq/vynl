@@ -41,6 +41,8 @@ class MainActivity : Activity(), ServiceConnection {
     private var bar: SeekBar? = null
     private var stripe: ProgressBar? = null
     private var elapsed: ((Int) -> Unit)? = null
+    private var lyricSheet: Dialog? = null
+    private var lyricTrack: String? = null
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
@@ -116,6 +118,7 @@ class MainActivity : Activity(), ServiceConnection {
         draw()
     }
     override fun onDestroy() {
+        lyricSheet?.dismiss()
         if (bound) unbindService(this)
         service?.changed = null
         service = null
@@ -164,6 +167,7 @@ class MainActivity : Activity(), ServiceConnection {
         bottom.removeAllViews()
         val p = service
         val song = p?.song
+        if (song?.id != lyricTrack) lyricSheet?.dismiss()
         if (expanded && p != null && song != null) {
             page.removeAllViews()
             nowPlaying(p, song)
@@ -499,10 +503,60 @@ class MainActivity : Activity(), ServiceConnection {
         })
         body.put(row().apply {
             put(icon("timer",if (p.timerActive) GREEN else SECONDARY,22) { sleep(p) },48,48)
+            if (!song.local) put(label(tr("lyrics"),15,WHITE,true).apply {
+                inset(10)
+                tap { showLyrics(p,song) }
+            }, WRAP,48)
             put(Space(this@MainActivity),0,1,1f)
             if (!song.local) put(icon("share",WHITE,22) { share(song) },48,48)
             put(icon("queue") { queue(p) },48,48)
         })
+    }
+
+    private fun showLyrics(p: Playback, song: Song) {
+        val box = column()
+        val viewport = scroll(box)
+        box.put(info("loading"))
+        val dialog = AlertDialog.Builder(this).setTitle(tr("lyrics")).setView(viewport)
+            .setPositiveButton(tr("close"),null).create()
+        lyricTrack = song.id
+        lyricSheet = dialog
+        dialog.setOnDismissListener { elapsed = null; lyricSheet = null; lyricTrack = null }
+        dialog.show()
+        val duration = p.duration
+        Music.io.execute {
+            val answer = runCatching { Lyrics.load(song,duration) }
+            Music.main.post {
+                if (isDestroyed || dialog !== lyricSheet || !dialog.isShowing) return@post
+                box.removeAllViews()
+                val lines = answer.getOrDefault(emptyList())
+                if (lines.isEmpty()) {
+                    box.put(info(if (answer.isFailure) "offline" else "no-lyrics"))
+                    return@post
+                }
+                val texts = lines.map { line ->
+                    label(line.text,20,SECONDARY,true,6).apply {
+                        inset(18,10)
+                        minimumHeight = dp(48)
+                        tap { p.seek(line.ms) }
+                        box.put(this)
+                    }
+                }
+                var last = -1
+                elapsed = { ms ->
+                    val i = lines.indexOfLast { it.ms <= ms }
+                    if (i != last) {
+                        texts.getOrNull(last)?.setTextColor(SECONDARY)
+                        texts.getOrNull(i)?.let { row ->
+                            row.setTextColor(GREEN)
+                            viewport.post { viewport.scrollTo(0, row.top - viewport.height/3) }
+                        }
+                        last = i
+                    }
+                }
+                elapsed?.invoke(p.position)
+            }
+        }
     }
 
     private fun clock(ms: Int) = String.format(Locale.ROOT,"%d:%02d",ms / 60000,ms / 1000 % 60)

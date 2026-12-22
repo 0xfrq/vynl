@@ -111,6 +111,7 @@ class Smoke : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
+            check(Lyrics.parse("[ar:Test]\n[01:02.45][00:12.3]Line").map { it.ms } == listOf(12300,62450))
             val test = fixture()
             val library = Library(targetContext)
             library.save("favorites",emptyList())

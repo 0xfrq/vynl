@@ -75,6 +75,9 @@ object Music {
                 val headers = JSONObject(Core.run("request", "home:", "{}")).getJSONObject("headers")
                 http.setRequestProperty("User-Agent", headers.getString("User-Agent"))
             }
+            if (url.startsWith("https://lrclib.net/")) {
+                http.setRequestProperty("User-Agent", "Vynl/0.1.0 (https://github.com/0xfrq/vynl)")
+            }
             if (request != null) {
                 http.doOutput = true
                 http.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
