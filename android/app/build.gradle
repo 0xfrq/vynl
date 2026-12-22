@@ -7,14 +7,15 @@ android {
     namespace 'app.vynl'
     compileSdk 35
     defaultConfig {
-        applicationId 'app.vynl'
-        testInstrumentationRunner 'app.vynl.Smoke'
+        applicationId project.hasProperty('benchmark') ? 'app.vynl.benchmark' : 'app.vynl'
+        testInstrumentationRunner project.hasProperty('benchmark') ? 'app.vynl.Timing' : 'app.vynl.Smoke'
         minSdk 26
         targetSdk 35
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
-        versionName '0.1.0'
+        versionName '0.2.0'
         def names = file('../../locales/en-US/mobile.ftl').readLines('UTF-8')
-        resValue 'string', 'app_name', names.find { it.startsWith('app-name = ') }.split(' = ')[1]
+        def nameKey = project.hasProperty('benchmark') ? 'test-name' : 'app-name'
+        resValue 'string', 'app_name', names.find { it.startsWith(nameKey + ' = ') }.split(' = ')[1]
     }
     sourceSets.main.jniLibs.srcDirs = ['build/native']
     if (project.hasProperty('armPackages')) {
@@ -44,4 +45,12 @@ android {
         jniLibs.useLegacyPackaging = true
         resources.excludes += ['META-INF/*.kotlin_module', 'kotlin/**']
     }
+}
+
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }

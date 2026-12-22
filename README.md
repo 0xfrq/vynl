@@ -2,7 +2,7 @@
 
 A small, audio-only mobile client derived from [Aeri](https://github.com/grapedjuice/ytm-rs/tree/6e67f0aea9128295ff818fbf3ec492e43b587427). This repository builds independently of the desktop app.
 
-The shared Rust library handles the catalog and direct AAC stream selection. It briefly starts embedded QuickJS to parse the guest configuration. The phone handles networking, audio decoding, playback controls and the interface. No external Node.js or yt-dlp installation is needed.
+The shared Rust library handles the catalog and direct AAC stream selection. It briefly starts embedded QuickJS to parse the guest configuration. Android uses Media3 ExoPlayer to buffer the current song and prepare the next one. No external Node.js or yt-dlp installation is needed.
 
 ## Try it on Android
 
@@ -18,13 +18,28 @@ These test builds use a temporary Android debug key. All three APKs from the sam
 
 Both apps support a queue, shuffle, repeat, data saver, local favorites, history, background audio and system media controls. Android also has a sleep timer, song radio, sharing, audio file selection and synchronized lyrics when available.
 
-Vynl uses guest access. Some songs and networks require sign-in, and the service may decline to provide a direct audio stream. Google account sync and offline downloads are not included. A locally saved favorite stores song details, not a copy of the audio.
+Audio playback uses guest access. Some songs and networks require sign-in, and the service may decline to provide a direct audio stream. Linking a Google account gives access to playlists and does not unlock restricted audio. A locally saved favorite stores song details only.
+
+On Android, swipe the cover sideways to change songs or down to collapse the player. In Queue, drag the handles to reorder upcoming songs or tap a handle for move controls. Tap a timed lyric to seek. After you scroll the lyrics manually, automatic scrolling resumes after a short pause. Data saver disables automatic lookahead.
+
+## Android accounts and sync
+
+Open **Your Library → Accounts and sync → Set up accounts**. Both integrations need your own OAuth app registration. Use a stable signing key for subsequent builds.
+
+1. Enable YouTube Data API v3 in Google Cloud, configure the consent screen, and register an Android OAuth client using the package and SHA-1 shown in Vynl. Add the account as a test user if needed. Return to Vynl and select **Sign in with Google**. The account menu opens your playlists and liked videos.
+2. Register `http://127.0.0.1:43827/callback` in your Spotify developer app and allow the account to use that app. Enter the public Client ID in Vynl. Complete authorization in the browser and return to Vynl. The app uses PKCE and protects the refresh token using Android Keystore.
+3. Choose **Link two playlists**, then select an existing editable playlist on each service. Repeat for each pair. Pairs are stored locally for the two accounts. Choose **Review all linked playlists** to compare them, or open one pair. Vynl sends track titles and artists to the other service to search for matches.
+4. Check the destination for each suggested addition. Ambiguous matches start unchecked. Review skipped songs and confirm **Add selected** to update the remote playlists. Sync runs on demand and adds songs in both directions. Removing a song on only one side may cause it to be suggested again. Unlinking a pair leaves both playlists intact.
+
+API permissions, quotas and playlist ownership can limit access. After a partial failure, run another review to check which additions remain. Disconnecting in Vynl clears local access. To revoke permissions, use each provider’s account settings.
 
 Search and playback requests go to YouTube. On Android, opening lyrics sends the song title and artist to LRCLIB. Local file names stay on the device.
 
 ## Check a change
 
 The [device workflow](https://github.com/0xfrq/vynl/actions/workflows/smoke.yml) tests Android at two screen widths. It uses a generated local audio file to check playback after pressing Home and locking the screen, media buttons and automatic track advance. Live guest availability is reported separately. Screenshots and results are in the `emulator-check` artifact.
+
+For Android unit tests run `gradle -p android :app:testDebugUnitTest`. To measure playback on a test device, build the native libraries, then run `gradle -p android -Pbenchmark :app:assembleDebug :app:assembleDebugAndroidTest`. Install both debug APKs and run `adb shell am instrument -w app.vynl.benchmark.test/app.vynl.Timing`. This plays three live tracks in a separate app and measures the time from the play or skip request to the first advancing position. A value of -1 means playback failed to start. Pass `-e mode panels` before the runner name to exercise the player, queue, and lyrics separately.
 
 Run the [Android 11 install check](https://github.com/0xfrq/vynl/actions/workflows/install.yml) with a successful build's run ID to install the universal and ARM32 release APKs on a 32-bit emulator with ARM translation.
 

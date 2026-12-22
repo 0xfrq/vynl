@@ -73,9 +73,9 @@ class Smoke : Instrumentation() {
     private fun click(name: String) {
         var clicked = false
         runOnMainSync {
-            var v = views(activity.window.decorView).lastOrNull {
-                it.contentDescription == name || (it as? TextView)?.text?.toString() == name
-            }
+            val all = views(activity.window.decorView)
+            var v = all.firstOrNull { it.contentDescription == name && it.isClickable }
+                ?: all.lastOrNull { (it as? TextView)?.text?.toString() == name }
             while (v != null && !v.isClickable) v = v.parent as? View
             clicked = v?.performClick() == true
         }

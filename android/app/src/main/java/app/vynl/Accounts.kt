@@ -1,0 +1,212 @@
+package app.vynl
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import app.vynl.Core.tr
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import org.json.JSONObject
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URL
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
+
+private const val TOKEN = "https://accounts.spotify.com/api/token"
+const val REDIRECT = "http://127.0.0.1:43827/callback"
+const val GOOGLE_REQUEST = 490
+private fun encode(bytes: ByteArray) =
+    Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAFE)
+private fun form(values: Map<String, String>) =
+    values.entries.joinToString("&") { it.key + "=" + Uri.encode(it.value) }
+
+private fun request(url: String, token: String? = null, body: String? = null): JSONObject {
+    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+    val connection = URL(url).openConnection() as HttpsURLConnection
+    try {
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 8000
+        connection.readTimeout = 14000
+        if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type",
+                if (url == TOKEN) "application/x-www-form-urlencoded" else "application/json")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+        }
+        if (connection.responseCode !in 200..299) throw HttpFailure(connection.responseCode)
+        val data = connection.inputStream.bufferedReader().use { it.readText() }
+        return if (data.isBlank()) JSONObject() else JSONObject(data)
+    } finally { connection.disconnect() }
+}
+
+class Accounts(private val activity: Activity) {
+    val store = activity.getSharedPreferences("accounts", Context.MODE_PRIVATE)
+    val clientId get() = store.getString("client", "").orEmpty()
+    val googleName get() = store.getString("googleName", "").orEmpty()
+    val spotifyName get() = store.getString("spotifyName", "").orEmpty()
+    val linkKey get() = "pairs/" + store.getString("googleId", "") + "/" + store.getString("spotifyId", "")
+    private var googleToken = ""
+    private var googleExpiry = 0L
+    private var spotifyToken = ""
+    private var spotifyExpiry = 0L
+    private var resumeGoogle: (() -> Unit)? = null
+    private var googleFailed: (() -> Unit)? = null
+    @Volatile private var callback: ServerSocket? = null
+
+    fun authorize(onError: () -> Unit, done: () -> Unit) {
+        if (googleToken.isNotEmpty() && System.currentTimeMillis() < googleExpiry) return done()
+        resumeGoogle = done
+        googleFailed = onError
+        val request = AuthorizationRequest.builder().setRequestedScopes(
+            listOf(Scope("https://www.googleapis.com/auth/youtube.force-ssl"))
+        ).build()
+        Identity.getAuthorizationClient(activity).authorize(request)
+            .addOnSuccessListener(activity) { result ->
+                runCatching {
+                    if (result.hasResolution()) {
+                        activity.startIntentSenderForResult(requireNotNull(result.pendingIntent).intentSender,
+                            GOOGLE_REQUEST, null, 0, 0, 0)
+                    } else accept(requireNotNull(result.accessToken))
+                }.onFailure { onError() }
+            }.addOnFailureListener(activity) { onError() }
+    }
+
+    private fun accept(token: String) {
+        googleToken = token
+        googleExpiry = System.currentTimeMillis() + 3000000
+        resumeGoogle?.invoke()
+        resumeGoogle = null
+        googleFailed = null
+    }
+
+    fun googleResult(intent: Intent?, fallback: () -> Unit) {
+        if (resumeGoogle == null) { fallback(); return }
+        runCatching {
+            val result = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(requireNotNull(intent))
+            accept(requireNotNull(result.accessToken))
+        }.onFailure { googleFailed?.invoke() }
+    }
+
+    fun google(path: String, body: JSONObject? = null): JSONObject {
+        check(googleToken.isNotEmpty())
+        return try {
+            request("https://youtube.googleapis.com/youtube/v3/$path", googleToken, body?.toString())
+        } catch (error: HttpFailure) {
+            if (error.status == 401) googleToken = ""
+            throw error
+        }
+    }
+
+    fun identifyGoogle() {
+        val user = google("channels?part=id,snippet&mine=true").getJSONArray("items").getJSONObject(0)
+        store.edit().putString("googleId", user.getString("id"))
+            .putString("googleName", user.getJSONObject("snippet").getString("title")).apply()
+    }
+
+    private fun key(): SecretKey {
+        val name = "vynl.spotify"
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keys.getKey(name, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance("AES", "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+
+    private fun tokens(id: String, fields: Map<String, String>) {
+        val result = request(TOKEN, body = form(fields + ("client_id" to id)))
+        if (result.has("refresh_token")) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val bytes = cipher.doFinal(result.getString("refresh_token").toByteArray())
+            store.edit().putString("client", id).putString("refresh", encode(cipher.iv + bytes)).apply()
+        }
+        spotifyToken = result.getString("access_token")
+        spotifyExpiry = System.currentTimeMillis() + (result.getLong("expires_in") - 90) * 1000
+    }
+
+    fun spotify(path: String, body: JSONObject? = null): JSONObject {
+        if (spotifyToken.isEmpty() || System.currentTimeMillis() >= spotifyExpiry) {
+            val data = Base64.decode(store.getString("refresh", "")!!, Base64.URL_SAFE)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, 12))
+            val refresh = String(cipher.doFinal(data, 12, data.size - 12))
+            tokens(clientId, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
+        }
+        return try {
+            request("https://api.spotify.com/v1/$path", spotifyToken, body?.toString())
+        } catch (error: HttpFailure) {
+            if (error.status == 401) spotifyToken = ""
+            throw error
+        }
+    }
+
+    fun loginSpotify(id: String) {
+        require(id.matches(Regex("[a-zA-Z0-9]{32}")))
+        val rng = SecureRandom()
+        val verifier = encode(ByteArray(48).also(rng::nextBytes))
+        val state = encode(ByteArray(32).also(rng::nextBytes))
+        val challenge = encode(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+        val url = "https://accounts.spotify.com/authorize?" + form(mapOf(
+            "response_type" to "code", "client_id" to id, "redirect_uri" to REDIRECT,
+            "code_challenge" to challenge, "code_challenge_method" to "S256", "state" to state,
+            "scope" to "playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public"
+        ))
+        val server = ServerSocket(43827, 1, InetAddress.getByName("127.0.0.1"))
+        callback = server
+        try {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            server.soTimeout = 180000
+            Music.main.post {
+                if (activity.isDestroyed || runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.isFailure) server.close()
+            }
+            val code = server.accept().use { socket ->
+                socket.soTimeout = 5000
+                val line = socket.getInputStream().bufferedReader().readLine() ?: throw IOException()
+                require(line.length < 8192 && line.startsWith("GET /callback?"))
+                val uri = Uri.parse(line.substringAfter(' ').substringBefore(' '))
+                require(uri.getQueryParameter("state") == state)
+                val message = tr("return-app")
+                socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                    "Cache-Control: no-store\r\nConnection: close\r\n\r\n$message").toByteArray())
+                requireNotNull(uri.getQueryParameter("code"))
+            }
+            tokens(id, mapOf("grant_type" to "authorization_code", "code" to code,
+                "redirect_uri" to REDIRECT, "code_verifier" to verifier))
+            val profile = spotify("me")
+            store.edit().putString("spotifyId", profile.getString("id"))
+                .putString("spotifyName", if (profile.isNull("display_name")) profile.getString("id")
+                    else profile.getString("display_name")).apply()
+        } finally { server.close(); callback = null }
+    }
+
+    fun cancel() { callback?.close() }
+
+    fun disconnect(google: Boolean) {
+        if (google) {
+            googleToken = ""
+            store.edit().remove("googleId").remove("googleName").apply()
+        } else {
+            spotifyToken = ""
+            store.edit().remove("spotifyId").remove("spotifyName").remove("refresh").apply()
+        }
+    }
+}

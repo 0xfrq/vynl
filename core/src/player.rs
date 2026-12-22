@@ -124,6 +124,32 @@ pub fn audio(page: &Value, preference: &str) -> Option<Value> {
     None
 }
 
+pub fn android_audio(page: &Value, preference: &str) -> Option<Value> {
+    if page["playabilityStatus"]["status"] != "OK" {
+        return None;
+    }
+    let mut choice = audio(page, preference);
+    if let Some(manifest) = page["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .filter(|s| media_url(s))
+    {
+        let stream = choice.get_or_insert_with(|| json!({"ua":AUDIO_UA}));
+        stream["hls"] = manifest.into();
+        if let Some(track) = page["streamingData"]["adaptiveFormats"]
+            .as_array()
+            .and_then(|items| {
+                items.iter().find(|f| {
+                    f["itag"] == stream["itag"] && f["audioTrack"]["audioIsDefault"] == true
+                })
+            })
+            .and_then(|f| f["audioTrack"]["id"].as_str())
+        {
+            stream["track"] = track.into();
+        }
+    }
+    choice
+}
+
 fn media_url(url: &str) -> bool {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
@@ -138,6 +164,19 @@ fn media_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manifests_are_limited_to_playable_media() {
+        let url = "https://manifest.googlevideo.com/live/index.m3u8";
+        let mut page =
+            json!({"playabilityStatus":{"status":"OK"},"streamingData":{"hlsManifestUrl":url}});
+        assert_eq!(android_audio(&page, "auto").unwrap()["hls"], url);
+        assert!(audio(&page, "auto").is_none());
+        page["playabilityStatus"]["status"] = "LOGIN_REQUIRED".into();
+        assert!(android_audio(&page, "auto").is_none());
+        page["playabilityStatus"]["status"] = "OK".into();
+        page["streamingData"]["hlsManifestUrl"] = "https://example.org/a".into();
+        assert!(android_audio(&page, "auto").is_none());
+    }
     #[test]
     fn bootstrap_decodes_literals_and_never_runs_page_scripts() {
         let html = r#"throw Error(); ytcfg.set({"VISITOR_DATA":"abc\u003d","INNERTUBE_CLIENT_VERSION":"1.2"})"#;

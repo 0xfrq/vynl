@@ -1,0 +1,142 @@
+package app.vynl
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.*
+import android.os.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import java.io.File
+
+// Use -Pbenchmark so that listening history and account settings stay separate.
+class Timing : Instrumentation() {
+    private var query = "Coldplay"
+    private var panels = false
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        query = arguments?.getString("query") ?: query
+        panels = arguments?.getString("mode") == "panels"
+        start()
+    }
+    private lateinit var player: Playback
+    private lateinit var activity: Activity
+    private fun views(v: View): Sequence<View> = sequence {
+        yield(v)
+        if (v is ViewGroup) for (i in 0 until v.childCount) yieldAll(views(v.getChildAt(i)))
+    }
+    private fun click(label: String) {
+        var ok = false
+        runOnMainSync {
+            val all = views(activity.window.decorView)
+            var v = all.firstOrNull { it.contentDescription == label && it.isClickable }
+                ?: all.lastOrNull { (it as? TextView)?.text?.toString() == label }
+            while (v != null && !v.isClickable) v = v.parent as? View
+            ok = v?.performClick() == true
+        }
+        if (!ok) capture("failed")
+        check(ok) { label }
+        waitForIdleSync()
+    }
+    private fun capture(key: String) {
+        Thread.sleep(650)
+        lateinit var bmp: Bitmap
+        runOnMainSync {
+            val root = activity.window.decorView
+            bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+            root.draw(Canvas(bmp))
+        }
+        File(targetContext.cacheDir, "$key.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG,100,it) }
+        bmp.recycle()
+    }
+    override fun onStart() {
+        val result = Bundle()
+        val latch = CountDownLatch(1)
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(n: ComponentName, b: IBinder) {
+                player = (b as Playback.Link).service
+                latch.countDown()
+            }
+            override fun onServiceDisconnected(n: ComponentName) {}
+        }
+        try {
+            check(targetContext.packageName == "app.vynl.benchmark")
+            activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            runOnMainSync {
+                val notice = TextView(activity).apply {
+                    text = Core.tr("test-name")
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(0xFF205841.toInt())
+                }
+                activity.addContentView(notice, android.widget.FrameLayout.LayoutParams(-1, 52))
+            }
+            targetContext.bindService(Intent(targetContext, Playback::class.java), connection, Context.BIND_AUTO_CREATE)
+            check(latch.await(8, TimeUnit.SECONDS))
+            val list = Music.browse("search:$query").take(3)
+            check(list.size == 3)
+            if (!panels) for (i in list.indices) {
+                val start = SystemClock.elapsedRealtime()
+                runOnMainSync { if (i == 0 || player.queue != list) player.play(list, i) else player.step(1) }
+                var started = false
+                while (SystemClock.elapsedRealtime() - start < 16000) {
+                    var failed = false
+                    runOnMainSync {
+                        started = player.index == i && player.playing && player.position > 0
+                        failed = !player.loading && !player.playing
+                    }
+                    if (started || failed) break
+                    Thread.sleep(20)
+                }
+                result.putLong("track${i}Ms", if (started) SystemClock.elapsedRealtime() - start else -1)
+                if (started && i != list.lastIndex) Thread.sleep(4000)
+            }
+            if (!panels) {
+                runOnMainSync { if (player.playing || player.loading) player.toggle() }
+                targetContext.unbindService(connection)
+                finish(Activity.RESULT_OK, result)
+                return
+            }
+            runOnMainSync {
+                player.shuffle = false
+                if (player.playing || player.loading) player.toggle()
+                if (player.queue != list || player.index != list.lastIndex) {
+                    player.play(list, list.lastIndex)
+                    player.toggle()
+                }
+                list.forEach { player.append(it) }
+            }
+            capture("home")
+            click(list.last().title)
+            capture("player")
+            click(Core.tr("queue"))
+            capture("queue")
+            click(Core.tr("remove"))
+            var queueOk = false
+            runOnMainSync {
+                player.editUpcoming(4, 3)
+                queueOk = player.queue == list + listOf(list[2], list[1])
+            }
+            check(queueOk)
+            click(Core.tr("lyrics"))
+            Thread.sleep(3300)
+            capture("lyrics")
+            click(Core.tr("back"))
+            click(Core.tr("back"))
+            click(Core.tr("library"))
+            capture("library")
+            result.putString("panels", "passed")
+            targetContext.unbindService(connection)
+            finish(Activity.RESULT_OK, result)
+        } catch (error: Throwable) {
+            result.putString("failure", error.javaClass.simpleName)
+            if (error is IllegalStateException) result.putString("click", error.message)
+            result.putString("location", error.stackTrace.firstOrNull()?.toString())
+            finish(Activity.RESULT_CANCELED, result)
+        }
+    }
+}

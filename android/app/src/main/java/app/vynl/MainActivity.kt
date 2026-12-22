@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity(), ServiceConnection {
     private val library by lazy { Library(this) }
+    private val connections by lazy { Connections(this, ::select, ::draw) }
     private val tabs = listOf("home", "search", "library")
     private var tab = "home"
     private var filter = "all"
@@ -40,9 +41,11 @@ class MainActivity : Activity(), ServiceConnection {
     private var timeView: TextView? = null
     private var bar: SeekBar? = null
     private var stripe: ProgressBar? = null
-    private var elapsed: ((Int) -> Unit)? = null
-    private var lyricSheet: Dialog? = null
-    private var lyricTrack: String? = null
+    private var panel: PlayerPanel? = null
+    private var panelKey = ""
+    private var lastSong: String? = null
+    private var lastPage = ""
+    private var playerState = ""
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
@@ -51,10 +54,11 @@ class MainActivity : Activity(), ServiceConnection {
             if (bar?.isPressed != true) {
                 timeView?.text = clock(ms)
                 bar?.progress = ms
+                bar?.secondaryProgress = p.buffered
             }
             stripe?.progress = ms
-            elapsed?.invoke(ms)
-            if (p.playing) tasks.postDelayed(this, if (expanded) 500 else 1000)
+            panel?.tick(ms)
+            if (p.playing) tasks.postDelayed(this, if (expanded) 160 else 750)
         }
     }
 
@@ -64,6 +68,7 @@ class MainActivity : Activity(), ServiceConnection {
         filter = state?.getString("filter") ?: "all"
         query = state?.getString("query") ?: ""
         expanded = state?.getBoolean("expanded") ?: false
+        panelKey = state?.getString("panel") ?: ""
         val canvas = FrameLayout(this).apply { setBackgroundColor(BG) }
         root = column()
         page = FrameLayout(this)
@@ -92,6 +97,7 @@ class MainActivity : Activity(), ServiceConnection {
         state.putString("filter",filter)
         state.putString("query",query)
         state.putBoolean("expanded",expanded)
+        state.putString("panel",panelKey)
         super.onSaveInstanceState(state)
     }
     override fun onStart() {
@@ -109,16 +115,17 @@ class MainActivity : Activity(), ServiceConnection {
     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
         service = (binder as Playback.Link).service
         if (active) service?.changed = ::updatePlayer
-        if (service?.song == null && expanded) { expanded = false; draw() }
+        if (service?.song == null && expanded) { expanded = false; panelKey = ""; draw() }
         else updatePlayer()
     }
     override fun onServiceDisconnected(name: ComponentName) {
         service = null
         expanded = false
+        panelKey = ""
         draw()
     }
     override fun onDestroy() {
-        lyricSheet?.dismiss()
+        connections.destroy()
         if (bound) unbindService(this)
         service?.changed = null
         service = null
@@ -129,6 +136,7 @@ class MainActivity : Activity(), ServiceConnection {
     override fun onBackPressed() = back()
     private fun back() {
         when {
+            expanded && panelKey.isNotEmpty() -> { panelKey = ""; updatePlayer() }
             expanded -> { expanded = false; draw() }
             tab != "home" || filter != "all" -> navigate("home")
             else -> moveTaskToBack(true)
@@ -140,6 +148,7 @@ class MainActivity : Activity(), ServiceConnection {
         tab = key
         filter = "all"
         expanded = false
+        panelKey = ""
         focused = key == "search"
         draw()
     }
@@ -147,6 +156,8 @@ class MainActivity : Activity(), ServiceConnection {
     private fun draw() {
         if (isDestroyed) return
         page.removeAllViews()
+        playerState = ""
+        panel = null
         currentView = null
         search = null
         if (!expanded) {
@@ -161,16 +172,39 @@ class MainActivity : Activity(), ServiceConnection {
 
     private fun updatePlayer() {
         tasks.removeCallbacks(tick)
+        val p = service
+        val song = p?.song
+        if (song?.local == true && panelKey == "lyrics") panelKey = ""
+        val where = if (expanded) panelKey.ifEmpty { "player" } else tab
+        val state = listOf(where, song?.id, p?.playing, p?.loading, p?.duration, p?.timerActive,
+            p?.shuffle, p?.repeatMode, p?.index).joinToString("|")
+        if (expanded && p != null && panel?.matches(p, panelKey == "lyrics") == true && panelKey.isNotEmpty()) {
+            panel?.update()
+            tick.run()
+            return
+        }
+        if (state == playerState) { tick.run(); return }
+        playerState = state
+        val moved = where != lastPage
+        val changed = lastSong != song?.id
+        lastPage = where
+        lastSong = song?.id
         timeView = null
         bar = null
         stripe = null
+        panel = null
         bottom.removeAllViews()
-        val p = service
-        val song = p?.song
-        if (song?.id != lyricTrack) lyricSheet?.dismiss()
         if (expanded && p != null && song != null) {
             page.removeAllViews()
-            nowPlaying(p, song)
+            if (panelKey.isEmpty()) nowPlaying(p, song, changed)
+            else {
+                panel = PlayerPanel(this, p, panelKey == "lyrics", ::back) {
+                    panelKey = if (panelKey == "lyrics") "queue" else "lyrics"
+                    updatePlayer()
+                }
+                page.addView(panel!!.view)
+            }
+            if (moved) page.arrive(vertical = 36)
         } else {
             bottom.setBackgroundColor(DARK)
             if (p != null && song != null) mini(p, song)
@@ -179,6 +213,7 @@ class MainActivity : Activity(), ServiceConnection {
                 val color = if (key == tab) WHITE else SECONDARY
                 nav.put(column().apply {
                     gravity = Gravity.CENTER
+                    contentDescription = tr(key)
                     isSelected = key == tab
                     put(icon(key, color, 24), 32, 31)
                     put(label(tr(key), 11, color, true).apply { gravity = Gravity.CENTER }, MATCH, 19)
@@ -186,6 +221,7 @@ class MainActivity : Activity(), ServiceConnection {
                 }, 0, WRAP, 1f)
             }
             bottom.put(nav)
+            if (changed && song != null) bottom.getChildAt(0)?.arrive(horizontal = 24)
         }
         tick.run()
     }
@@ -206,11 +242,15 @@ class MainActivity : Activity(), ServiceConnection {
 
     private fun header(title: String) = row().apply {
         inset(12,6)
-        put(label("V",17,DARK,true).apply {
+        put(column().apply {
             gravity = Gravity.CENTER
-            surface(GREEN, 32)
-            contentDescription = tr("guest")
-        },34,34,margin=4)
+            put(label(connections.name.take(1).ifEmpty { "V" },17,DARK,true).apply {
+                gravity = Gravity.CENTER
+                surface(GREEN, 32)
+            },36,36)
+            contentDescription = tr("sync")
+            tap { connections.show() }
+        },48,48)
         put(label(title,26,WHITE,true).apply { inset(8) },0,WRAP,1f)
         put(icon("settings") { settings() },48,48)
     }
@@ -306,6 +346,9 @@ class MainActivity : Activity(), ServiceConnection {
                 if (isDestroyed) return@post
                 answer.onSuccess { rows ->
                     if (action == "home:" || action == "search:$query") results[action] = rows
+                    if (currentView == action && !library.saver && service?.playing != true) {
+                        rows.firstOrNull()?.let { Music.stream(it, false) }
+                    }
                 }.onFailure { errors.add(action) }
                 if (currentView == action && !expanded) draw()
             }
@@ -366,6 +409,17 @@ class MainActivity : Activity(), ServiceConnection {
         val body = column()
         page.addView(scroll(body))
         body.put(header(tr("library")))
+        body.put(row().apply {
+            inset(16, 8)
+            put(icon("sync", GREEN, 24), 42, 48)
+            put(column().apply {
+                inset(10)
+                put(label(tr("sync"), 17, WHITE, true, 2))
+                put(label(connections.name.ifEmpty { tr("services") }, 13, SECONDARY, lines = 2))
+            },0,WRAP,1f)
+            tap { connections.show() }
+        })
+        if (connections.name.isNotEmpty()) body.put(actionRow("open-playlists") { connections.library() })
         body.put(actionRow("local") { openFiles() })
         collection(body,"favorites")
         collection(body,"history")
@@ -414,10 +468,17 @@ class MainActivity : Activity(), ServiceConnection {
             put(icon(if (p.playing || p.loading) "pause" else "play", WHITE, 27) { p.toggle() },48,48)
             tap { hideKeyboard(); expanded = true; updatePlayer() }
             var start = 0f
+            var x = 0f
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> start = event.rawY
-                    MotionEvent.ACTION_UP -> if (start - event.rawY > dp(32)) performClick()
+                    MotionEvent.ACTION_DOWN -> { start = event.rawY; x = event.rawX }
+                    MotionEvent.ACTION_UP -> when {
+                        kotlin.math.abs(x - event.rawX) > dp(52) -> {
+                            p.step(if (event.rawX < x) 1 else -1)
+                            return@setOnTouchListener true
+                        }
+                        start - event.rawY > dp(32) -> { performClick(); return@setOnTouchListener true }
+                    }
                 }
                 false
             }
@@ -437,11 +498,12 @@ class MainActivity : Activity(), ServiceConnection {
         val key = likeKey(song)
         return icon(key, if (key=="like") WHITE else GREEN,25) {
             library.toggle(song)
+            playerState = ""
             if (expanded) updatePlayer() else draw()
         }
     }
 
-    private fun nowPlaying(p: Playback, song: Song) {
+    private fun nowPlaying(p: Playback, song: Song, changed: Boolean) {
         val body = column().apply { gravity = Gravity.CENTER_HORIZONTAL; inset(14,4) }
         val screen = scroll(body).apply { isFillViewport = true; setBackgroundColor(BG) }
         page.addView(screen)
@@ -450,18 +512,20 @@ class MainActivity : Activity(), ServiceConnection {
             put(label(tr(if (p.loading) "loading" else "now"),14,WHITE,true).apply { gravity = Gravity.CENTER },0,48,1f)
             put(icon("more") { options(song) },48,48)
         })
-        val side = minOf(widthDp - 52, (resources.configuration.screenHeightDp * 0.435).toInt().coerceAtLeast(168), 440)
+        val side = minOf(widthDp - 48, (resources.configuration.screenHeightDp * 0.437).toInt().coerceAtLeast(160), 440)
         body.put(Space(this),MATCH,12,1f)
-        val cover = art(song,7) { bitmap ->
-            screen.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(bitmap.shade(),BG,DARK))
+        val cover = art(song,7,large = !library.saver) { bitmap ->
+            screen.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(bitmap.shade(),bitmap.shade(),DARK))
         }
+        cover.swipeTracks(p, ::back)
+        if (changed) cover.arrive(horizontal = 48)
         body.put(cover,side,side)
         body.put(Space(this),MATCH,20,1f)
         body.put(row().apply {
             inset(9)
             put(column().apply {
-                put(label(song.title,24,WHITE,true,2))
-                put(label(song.artist,16,SECONDARY).apply { inset(0,5) })
+                put(label(song.title,25,WHITE,true,2))
+                put(label(song.artist,17,0xFFDEDEDE.toInt()).apply { inset(0,5) })
             },0,WRAP,1f)
             put(likeButton(song),48,48)
         })
@@ -503,60 +567,18 @@ class MainActivity : Activity(), ServiceConnection {
         })
         body.put(row().apply {
             put(icon("timer",if (p.timerActive) GREEN else SECONDARY,22) { sleep(p) },48,48)
-            if (!song.local) put(label(tr("lyrics"),15,WHITE,true).apply {
-                inset(10)
-                tap { showLyrics(p,song) }
-            }, WRAP,48)
+            if (!song.local) put(icon("lyrics", WHITE, 22) { panelKey = "lyrics"; updatePlayer() }, 48,48)
             put(Space(this@MainActivity),0,1,1f)
             if (!song.local) put(icon("share",WHITE,22) { share(song) },48,48)
-            put(icon("queue") { queue(p) },48,48)
+            put(icon("queue") { panelKey = "queue"; updatePlayer() },48,48)
         })
-    }
-
-    private fun showLyrics(p: Playback, song: Song) {
-        val box = column()
-        val viewport = scroll(box)
-        box.put(info("loading"))
-        val dialog = AlertDialog.Builder(this).setTitle(tr("lyrics")).setView(viewport)
-            .setPositiveButton(tr("close"),null).create()
-        lyricTrack = song.id
-        lyricSheet = dialog
-        dialog.setOnDismissListener { elapsed = null; lyricSheet = null; lyricTrack = null }
-        dialog.show()
-        val duration = p.duration
-        Music.io.execute {
-            val answer = runCatching { Lyrics.load(song,duration) }
-            Music.main.post {
-                if (isDestroyed || dialog !== lyricSheet || !dialog.isShowing) return@post
-                box.removeAllViews()
-                val lines = answer.getOrDefault(emptyList())
-                if (lines.isEmpty()) {
-                    box.put(info(if (answer.isFailure) "offline" else "no-lyrics"))
-                    return@post
-                }
-                val texts = lines.map { line ->
-                    label(line.text,20,SECONDARY,true,6).apply {
-                        inset(18,10)
-                        minimumHeight = dp(48)
-                        tap { p.seek(line.ms) }
-                        box.put(this)
-                    }
-                }
-                var last = -1
-                elapsed = { ms ->
-                    val i = lines.indexOfLast { it.ms <= ms }
-                    if (i != last) {
-                        texts.getOrNull(last)?.setTextColor(SECONDARY)
-                        texts.getOrNull(i)?.let { row ->
-                            row.setTextColor(GREEN)
-                            viewport.post { viewport.scrollTo(0, row.top - viewport.height/3) }
-                        }
-                        last = i
-                    }
-                }
-                elapsed?.invoke(p.position)
-            }
-        }
+        if (!song.local) body.put(row().apply {
+            surface(0xFF303030.toInt(), 9)
+            inset(16, 14)
+            put(label(tr("lyrics"), 19, WHITE, true), 0, 32, 1f)
+            put(icon("back", WHITE, 20).apply { rotation = 180f }, 28, 28)
+            tap { panelKey = "lyrics"; updatePlayer() }
+        }, MATCH, WRAP, margin = 8)
     }
 
     private fun clock(ms: Int) = String.format(Locale.ROOT,"%d:%02d",ms / 60000,ms / 1000 % 60)
@@ -569,12 +591,13 @@ class MainActivity : Activity(), ServiceConnection {
 
     private fun options(song: Song) {
         val like = likeKey(song)
-        val choices = mutableListOf(like,"add-queue")
+        val choices = mutableListOf(like,"play-next","add-queue")
         if (!song.local) choices.addAll(listOf("radio","share"))
         AlertDialog.Builder(this).setTitle(song.title)
             .setItems(choices.map(::tr).toTypedArray()) { _, index ->
                 when (choices[index]) {
                     like -> { library.toggle(song); draw() }
+                    "play-next" -> { service?.append(song,true); toast("queued") }
                     "add-queue" -> { service?.append(song); toast("queued") }
                     "radio" -> radio(song)
                     "share" -> share(song)
@@ -607,12 +630,13 @@ class MainActivity : Activity(), ServiceConnection {
             isChecked = library.saver
             inset(16,8)
             minimumHeight = dp(52)
-            setOnCheckedChangeListener { _, on -> library.saver = on }
+            setOnCheckedChangeListener { _, on -> library.saver = on; service?.queueChanged() }
         }
         body.put(toggle)
         body.put(info("saver-detail"))
         val dialog = AlertDialog.Builder(this).setTitle(tr("settings")).setView(scroll(body))
             .setPositiveButton(tr("close"),null).create()
+        body.put(actionRow("sync") { dialog.dismiss(); connections.show() })
         body.put(actionRow("history-clear") {
             library.save("history",emptyList())
             dialog.dismiss()
@@ -630,14 +654,6 @@ class MainActivity : Activity(), ServiceConnection {
             updatePlayer()
         }.show()
     }
-    private fun queue(p: Playback) {
-        val list = p.queue
-        AlertDialog.Builder(this).setTitle(tr("queue"))
-            .setSingleChoiceItems(list.map { it.title }.toTypedArray(),p.index) { dialog, i ->
-                dialog.dismiss()
-                select(list,i)
-            }.show()
-    }
 
     private fun openFiles() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -648,6 +664,10 @@ class MainActivity : Activity(), ServiceConnection {
     @Deprecated("Platform document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == GOOGLE_REQUEST) {
+            if (resultCode == RESULT_OK) connections.result(data)
+            return
+        }
         if (requestCode != 100 || resultCode != RESULT_OK || data == null) return
         val uris = mutableListOf<Uri>()
         data.data?.let { uris.add(it) }

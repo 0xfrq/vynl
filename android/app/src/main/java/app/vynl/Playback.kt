@@ -9,8 +9,19 @@ import android.net.Uri
 import android.os.*
 import android.widget.Toast
 import app.vynl.Core.tr
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import org.json.JSONObject
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 
 class Playback : Service() {
     inner class Link : Binder() { val service get() = this@Playback }
@@ -27,32 +38,32 @@ class Playback : Service() {
                 when (change) {
                     AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocus) resume()
                     AudioManager.AUDIOFOCUS_LOSS -> pause()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playing) pause(transient = true)
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (wanted) pause(transient = true)
                 }
             }, handler).build()
     }
     private val unplug = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) { pause() }
     }
-    private val worker = Executors.newSingleThreadExecutor()
-    // MediaPlayer keeps the CPU awake only while playing. Cover the gap between
-    // releasing one track and starting the next, including its network request.
+    // Cover the gap between decoders while the screen is off.
     private val transition by lazy {
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vynl:next")
             .apply { setReferenceCounted(false) }
     }
     private fun endTransition() { if (transition.isHeld) transition.release() }
-    private var pending: Future<*>? = null
-    private var generation = 0
-    private var player: MediaPlayer? = null
+    private var current: Slot? = null
+    private var preferHlsUntil = 0L
+    private var next: Slot? = null
+    private val player get() = current?.decoder
+    private val preload = Runnable { prime() }
     private lateinit var session: MediaSession
     private val library by lazy { Library(this) }
-    private var ready = false
+    private val ready get() = player?.playbackState == Player.STATE_READY
     private var active = false
     private var wanted = false
     private val expire = Runnable { retire() }
-    private val timer = Runnable { pause(); timerActive = false }
+    private val timer = Runnable { timerActive = false; pause() }
     var timerActive = false
         private set
     var changed: (() -> Unit)? = null
@@ -61,12 +72,32 @@ class Playback : Service() {
     var index = 0
         private set
     val song get() = queue.getOrNull(index)
-    val playing get() = ready && player?.isPlaying == true
+    val playing get() = player?.isPlaying == true
     val loading get() = !ready && active && wanted
-    val position get() = if (ready) player?.currentPosition ?: 0 else 0
-    val duration get() = if (ready) player?.duration?.coerceAtLeast(0) ?: 0 else 0
+    val position get() = player?.currentPosition?.toInt() ?: 0
+    val duration get() = player?.duration?.coerceAtLeast(0)?.toInt() ?: 0
+    val buffered get() = player?.bufferedPosition?.toInt() ?: 0
+    private var original: List<Song>? = null
     var shuffle = false
+        set(value) {
+            if (value == field) return
+            field = value
+            if (value) {
+                original = queue
+                queue = queue.take(index + 1) + queue.drop(index + 1).shuffled()
+            } else {
+                val restore = original
+                val track = song
+                if (restore != null && track != null) {
+                    index = restore.indexOf(track).coerceAtLeast(0)
+                    queue = restore
+                }
+                original = null
+            }
+            queueChanged()
+        }
     var repeatMode = 0
+        set(value) { field = value; queueChanged() }
 
     override fun onCreate() {
         super.onCreate()
@@ -99,75 +130,187 @@ class Playback : Service() {
 
     fun play(songs: List<Song>, at: Int) {
         val track = songs.getOrNull(at) ?: return
-        resetPlayer()
-        queue = songs
+        val prepared = next?.takeIf { it.song == track && it.saver == library.saver }
+        if (next !== prepared) next?.release()
+        next = null
+        if (songs !== queue) {
+            original = if (shuffle) songs else null
+            queue = if (shuffle) songs.take(at + 1) + songs.drop(at + 1).shuffled() else songs
+        }
+        val old = current
+        current = prepared ?: Slot(track, library.saver)
+        old?.decoder?.pause()
+        handler.removeCallbacks(expire)
+        handler.removeCallbacks(preload)
         index = at
         wanted = true
+        resumeOnFocus = false
         if (!active) {
             startForegroundService(Intent(this, Playback::class.java))
             active = true
             session.isActive = true
         }
-        sync()
-        val ticket = generation
         transition.acquire(30_000L)
-        if (track.local) {
-            prepare(track, track.id, null)
-            return
-        }
-        val saver = library.saver
-        pending = worker.submit {
-            val answer = runCatching { Music.stream(track, saver) }
-            handler.post {
-                if (ticket != generation) return@post
-                val stream = answer.getOrNull()
-                val error = answer.exceptionOrNull()
-                if (stream == null) fail(when {
-                    error == null -> "unavailable"
-                    error is HttpFailure && error.status == 429 -> "rate-limited"
-                    error is HttpFailure && error.status in 400..499 -> "unavailable"
-                    else -> "offline"
-                })
-                else prepare(track, stream.getString("url"), stream.getString("ua"))
-            }
-        }
+        if (prepared == null) current?.load()
+        if (ready) resume() else sync()
+        old?.release()
     }
 
-    private fun prepare(track: Song, url: String, ua: String?) {
-        try {
-            val mp = MediaPlayer()
-            player = mp
-            mp.setAudioAttributes(attrs)
-            mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-            mp.setOnPreparedListener {
-                if (player === it) {
-                    ready = true
-                    if (wanted) resume() else sync()
-                }
-            }
-            mp.setOnErrorListener { broken, _, _ ->
-                if (player === broken) fail("error")
-                true
-            }
-            mp.setOnCompletionListener { finished ->
-                if (player === finished) {
-                    when {
-                        repeatMode == 1 -> { seek(0); resume() }
-                        shuffle || index < queue.lastIndex || repeatMode == 2 -> step(1)
-                        else -> { pause(); seek(0) }
+    private inner class Slot(val song: Song, val saver: Boolean) : Player.Listener {
+        var decoder: ExoPlayer? = null
+        private var retried = false
+        private var recorded = false
+        private var stream: JSONObject? = null
+        private var triedHls = false
+        private var triedDirect = false
+        private var resumeMs = 0L
+        private var usingHls = false
+        fun load() {
+            if (song.local) return prepare(song.id, null)
+            Music.stream(song, saver, retried).whenComplete { stream, error ->
+                handler.post {
+                    if (this !== current && this !== next) return@post
+                    if (stream == null) broken(when {
+                        error == null -> "unavailable"
+                        error is HttpFailure && error.status == 429 -> "rate-limited"
+                        error is HttpFailure && error.status in 400..499 -> "unavailable"
+                        else -> "offline"
+                    }) else {
+                        this.stream = stream
+                        chooseFormat(SystemClock.elapsedRealtime() < preferHlsUntil)
                     }
                 }
             }
-            if (track.local) mp.setDataSource(this, Uri.parse(url))
-            else mp.setDataSource(this, Uri.parse(url), mapOf("User-Agent" to requireNotNull(ua)))
-            mp.prepareAsync()
-        } catch (_: Exception) { fail("error") }
+        }
+
+        private fun chooseFormat(preferHls: Boolean) {
+            val data = stream ?: return broken("unavailable")
+            val direct = !triedDirect && data.has("url")
+            if (!triedHls && data.has("hls") && (preferHls || !direct)) {
+                triedHls = true
+                Music.hls(data, saver).whenComplete { url, _ ->
+                    handler.post {
+                        if (this !== current && this !== next) return@post
+                        if (url == null) chooseFormat(false)
+                        else prepare(url, data.getString("ua"), hls = true)
+                    }
+                }
+            } else if (direct) {
+                triedDirect = true
+                prepare(data.getString("url"), data.getString("ua"))
+            } else broken("unavailable")
+        }
+
+        private fun prepare(url: String, ua: String?, hls: Boolean = false) {
+            try {
+                usingHls = hls
+                val http = DefaultHttpDataSource.Factory().setUserAgent(ua)
+                    .setConnectTimeoutMs(6000).setReadTimeoutMs(8000)
+                val policy = object : DefaultLoadErrorHandlingPolicy() {
+                    override fun getRetryDelayMsFor(info: LoadErrorInfo): Long {
+                        val code = (info.exception as? InvalidResponseCodeException)?.responseCode
+                        if (code != null && code in 400..499) return androidx.media3.common.C.TIME_UNSET
+                        return super.getRetryDelayMsFor(info)
+                    }
+                }
+                val item = MediaItem.fromUri(Uri.parse(url))
+                val source = if (hls) HlsMediaSource.Factory(http).setLoadErrorHandlingPolicy(policy)
+                    .createMediaSource(item)
+                else ProgressiveMediaSource.Factory(DefaultDataSource.Factory(this@Playback, http))
+                    .setLoadErrorHandlingPolicy(policy).createMediaSource(item)
+                val buffers = DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(4500, 12000, 250, 1200).build()
+                val exo = ExoPlayer.Builder(this@Playback).setLoadControl(buffers).build()
+                decoder = exo
+                exo.setWakeMode(androidx.media3.common.C.WAKE_MODE_LOCAL)
+                exo.addListener(this)
+                exo.setMediaSource(source, resumeMs)
+                exo.prepare()
+            } catch (_: Exception) { broken("error") }
+        }
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY && triedDirect && triedHls) {
+                preferHlsUntil = if (usingHls) SystemClock.elapsedRealtime() + 600000 else 0
+            }
+            if (this !== current) return
+            when (state) {
+                Player.STATE_READY -> if (wanted) resume() else sync()
+                Player.STATE_BUFFERING -> sync()
+                Player.STATE_ENDED -> when {
+                    repeatMode == 1 -> { seek(0); resume() }
+                    shuffle || index < queue.lastIndex || repeatMode == 2 -> step(1)
+                    else -> { pause(); seek(0) }
+                }
+            }
+        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (this !== current || !isPlaying) return
+            endTransition()
+            if (!recorded) {
+                recorded = true
+                library.played(song)
+            }
+            handler.removeCallbacks(preload)
+            handler.postDelayed(preload, 450)
+            sync()
+        }
+        override fun onPlayerError(error: PlaybackException) {
+            val code = (error.cause as? InvalidResponseCodeException)?.responseCode
+            val alternative = (!triedHls && stream?.has("hls") == true) ||
+                (!triedDirect && stream?.has("url") == true)
+            if (alternative && code != 429) {
+                resumeMs = decoder?.currentPosition ?: 0
+                release()
+                chooseFormat(!usingHls)
+                if (this === current) sync()
+            } else if (!song.local && !retried && !recorded && this === current && !triedHls && code != 429) {
+                retried = true
+                triedDirect = false
+                release()
+                load()
+            } else broken(when (code) {
+                403 -> "unavailable"
+                429 -> "rate-limited"
+                else -> "error"
+            })
+        }
+        private fun broken(key: String) {
+            stream?.let { Music.invalidate(song, saver, it) }
+            if (this === current) fail(key)
+            else if (this === next) { next = null; release() }
+        }
+        fun release() {
+            decoder?.removeListener(this)
+            decoder?.release()
+            decoder = null
+        }
+    }
+
+    private fun prime() {
+        val candidate = when {
+            !active || !wanted || repeatMode == 1 -> null
+            index < queue.lastIndex -> queue[index + 1]
+            repeatMode == 2 || shuffle -> queue.firstOrNull()
+            else -> null
+        }
+        if (next?.song == candidate && next?.saver == library.saver) return
+        next?.release()
+        next = null
+        if (candidate == null || !playing || queue.size < 2 || (!candidate.local && library.saver)) return
+        next = Slot(candidate, library.saver)
+        next?.load()
+    }
+
+    fun queueChanged() {
+        handler.removeCallbacks(preload)
+        prime()
+        changed?.invoke()
     }
 
     fun toggle() { if (playing || loading) pause() else resume() }
 
     private fun resume() {
-        val track = song ?: return
+        if (song == null) return
         if (!active) { play(queue, index); return }
         handler.removeCallbacks(expire)
         wanted = true
@@ -177,9 +320,7 @@ class Playback : Service() {
                 pause()
                 return
             }
-            player?.start()
-            endTransition()
-            library.played(track)
+            player?.play()
         }
         sync()
     }
@@ -188,7 +329,7 @@ class Playback : Service() {
         endTransition()
         wanted = false
         resumeOnFocus = transient
-        if (playing) player?.pause()
+        player?.pause()
         if (!transient) audio.abandonAudioFocusRequest(focus)
         handler.removeCallbacks(expire)
         handler.postDelayed(expire, 5 * 60_000L)
@@ -196,20 +337,39 @@ class Playback : Service() {
     }
 
     fun seek(ms: Int) {
-        if (ready) player?.seekTo(ms.coerceIn(0, duration).toLong(), MediaPlayer.SEEK_CLOSEST)
+        if (duration > 0) player?.seekTo(ms.coerceIn(0, duration).toLong())
         sync()
     }
 
     fun step(delta: Int) {
         if (queue.isEmpty()) return
         if (delta < 0 && position > 3000) { seek(0); return }
-        val offset = if (shuffle && delta > 0 && queue.size > 1) (1 until queue.size).random() else delta
-        play(queue, (index + offset + queue.size) % queue.size)
+        play(queue, (index + delta + queue.size) % queue.size)
     }
 
-    fun append(track: Song) {
+    fun append(track: Song, playNext: Boolean = false) {
         if (queue.isEmpty()) play(listOf(track), 0)
-        else { queue = queue + track; changed?.invoke() }
+        else {
+            queue = queue.toMutableList().apply { add(if (playNext) index + 1 else size, track) }
+            original = original?.plus(track)
+            queueChanged()
+        }
+    }
+
+    fun editUpcoming(from: Int, to: Int?) {
+        if (from !in (index + 1)..queue.lastIndex) return
+        if (to != null && to !in (index + 1)..queue.lastIndex) return
+        queue = queue.toMutableList().apply {
+            val item = removeAt(from)
+            if (to != null) add(to, item) else original = original?.minus(item)
+        }
+        queueChanged()
+    }
+
+    fun clearUpcoming() {
+        queue = queue.take(index + 1)
+        original = null
+        queueChanged()
     }
 
     fun sleep(minutes: Int) {
@@ -265,13 +425,14 @@ class Playback : Service() {
 
     private fun resetPlayer() {
         endTransition()
-        generation++
-        pending?.cancel(true)
+        handler.removeCallbacks(preload)
         handler.removeCallbacks(expire)
-        ready = false
+        wanted = false
         resumeOnFocus = false
-        player?.release()
-        player = null
+        current?.release()
+        next?.release()
+        current = null
+        next = null
     }
 
     private fun retire() {
@@ -287,7 +448,6 @@ class Playback : Service() {
 
     override fun onDestroy() {
         resetPlayer()
-        worker.shutdownNow()
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(unplug)
         audio.abandonAudioFocusRequest(focus)
