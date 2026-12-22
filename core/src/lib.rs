@@ -1,4 +1,5 @@
 //! Platform code performs the HTTP request and gives us the response body.
+mod bridge;
 mod catalog;
 mod player;
 use serde_json::Value;
