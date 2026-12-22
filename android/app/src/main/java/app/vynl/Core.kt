@@ -124,7 +124,10 @@ object Music {
                 return listOf(Song(id, info.getString("title"), info.optString("author"), "https://i.ytimg.com/vi/$id/hqdefault.jpg"))
             }
         }
-        return Song.list(Core.run("catalog", "", response(action)))
+        val songs = Song.list(Core.run("catalog", "", response(action)))
+        // Some guest feeds contain only albums and playlists.
+        if (songs.isEmpty() && action == "home:") return browse("search:Top hits")
+        return songs
     }
 
     fun stream(song: Song, saver: Boolean): JSONObject? {

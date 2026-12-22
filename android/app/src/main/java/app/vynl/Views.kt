@@ -57,7 +57,7 @@ fun Context.label(value: String, size: Int, color: Int = WHITE, bold: Boolean = 
 fun Context.art(song: Song, radius: Int = 4, ready: (Bitmap) -> Unit = {}) = ImageView(this).apply {
     scaleType = ImageView.ScaleType.CENTER_CROP
     surface(0xFF373737.toInt(), radius)
-    setImageResource(android.R.drawable.ic_media_play)
+    setImageResource(R.drawable.record)
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     Covers.show(this, song, ready)
 }

@@ -280,7 +280,12 @@ class MainActivity : Activity(), ServiceConnection {
     private fun remote(body: LinearLayout, action: String, render: (List<Song>) -> Unit) {
         currentView = action
         results[action]?.let {
-            if (it.isEmpty()) body.put(info("empty")) else render(it)
+            if (it.isEmpty() && action == "home:") {
+                body.put(info("no-home"))
+                body.put(actionRow("retry") { results.remove(action); draw() })
+                body.put(actionRow("search") { navigate("search") })
+                body.put(actionRow("local") { openFiles() })
+            } else if (it.isEmpty()) body.put(info("empty")) else render(it)
             return
         }
         if (action in errors) {

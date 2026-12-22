@@ -12,6 +12,7 @@ discover = Discover music
 made = More to explore
 search-hint = Songs or YouTube Music links
 empty = No songs found. Try another search.
+no-home = No recommendations available right now.
 empty-liked = Tap the plus on a song to save it here.
 empty-history = Songs you play will show up here.
 offline = Couldn’t load music. Check your connection.

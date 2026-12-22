@@ -12,6 +12,7 @@ discover = Temukan musik
 made = Jelajahi lainnya
 search-hint = Lagu atau tautan YouTube Music
 empty = Lagu tidak ditemukan. Coba kata lain.
+no-home = Rekomendasi belum tersedia saat ini.
 empty-liked = Ketuk tanda plus pada lagu untuk menyimpannya di sini.
 empty-history = Lagu yang kamu putar akan muncul di sini.
 offline = Musik gagal dimuat. Periksa koneksi internet.
