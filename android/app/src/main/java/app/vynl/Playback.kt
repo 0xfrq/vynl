@@ -35,6 +35,14 @@ class Playback : Service() {
         override fun onReceive(context: Context, intent: Intent) { pause() }
     }
     private val worker = Executors.newSingleThreadExecutor()
+    // MediaPlayer keeps the CPU awake only while playing. Cover the gap between
+    // releasing one track and starting the next, including its network request.
+    private val transition by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vynl:next")
+            .apply { setReferenceCounted(false) }
+    }
+    private fun endTransition() { if (transition.isHeld) transition.release() }
     private var pending: Future<*>? = null
     private var generation = 0
     private var player: MediaPlayer? = null
@@ -102,6 +110,7 @@ class Playback : Service() {
         }
         sync()
         val ticket = generation
+        transition.acquire(30_000L)
         if (track.local) {
             prepare(track, track.id, null)
             return
@@ -163,12 +172,14 @@ class Playback : Service() {
                 return
             }
             player?.start()
+            endTransition()
             library.played(track)
         }
         sync()
     }
 
     private fun pause(transient: Boolean = false) {
+        endTransition()
         wanted = false
         resumeOnFocus = transient
         if (playing) player?.pause()
@@ -247,6 +258,7 @@ class Playback : Service() {
     }
 
     private fun resetPlayer() {
+        endTransition()
         generation++
         pending?.cancel(true)
         handler.removeCallbacks(expire)

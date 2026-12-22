@@ -34,7 +34,7 @@ class Smoke : Instrumentation() {
         result.putString("homePlayback", "passed")
         try {
             shell("input keyevent KEYCODE_SLEEP")
-            advancing { !power.isInteractive }
+            advancing { !power.isInteractive && lock.isKeyguardLocked }
             result.putString("screenOffPlayback", "passed")
             result.putString("keyguard", lock.isKeyguardLocked.toString())
             shell("cmd media_session dispatch pause")
@@ -44,6 +44,15 @@ class Smoke : Instrumentation() {
             shell("cmd media_session dispatch next")
             waitUntil { player.playing && player.index == 1 }
             result.putString("backgroundControls", "passed")
+            runOnMainSync {
+                player.repeatMode = 0
+                player.shuffle = false
+                player.play(player.queue, 0)
+            }
+            waitUntil { player.playing && player.duration > 0 }
+            runOnMainSync { player.seek(player.duration - 1200) }
+            waitUntil { !power.isInteractive && player.index == 1 && player.playing && player.position > 500 }
+            result.putString("screenOffAdvance", "passed")
             shell("cmd media_session dispatch pause")
         } finally {
             shell("input keyevent KEYCODE_WAKEUP")
@@ -119,6 +128,28 @@ class Smoke : Instrumentation() {
             check(latch.await(8,TimeUnit.SECONDS))
             Thread.sleep(6000)
             capture("home")
+            // Public catalog availability varies by runner. Keep the offline checks deterministic.
+            val remote = runCatching { Music.browse("search:jazz").firstOrNull() }.getOrNull()
+            if (remote != null) {
+                runOnMainSync { player.play(listOf(remote), 0) }
+                val started = runCatching { waitUntil { player.playing && player.position > 250 } }.isSuccess
+                result.putString("liveStream", if (started) "playing" else "unavailable")
+                if (started) {
+                    shell("input keyevent KEYCODE_SLEEP")
+                    try {
+                        var start = 0
+                        runOnMainSync { start = player.position }
+                        waitUntil { player.playing && player.position > start + 2500 &&
+                            !targetContext.getSystemService(PowerManager::class.java).isInteractive }
+                        result.putString("liveScreenOff", "passed")
+                    } finally {
+                        shell("input keyevent KEYCODE_WAKEUP")
+                        shell("wm dismiss-keyguard")
+                    }
+                }
+                runOnMainSync { if (player.playing || player.loading) player.toggle() }
+                Thread.sleep(800)
+            } else result.putString("liveStream", "no results")
             click(Core.tr("search"))
             capture("search")
             click(Core.tr("library"))
