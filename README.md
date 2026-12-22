@@ -22,6 +22,12 @@ Audio playback uses guest access. Some songs and networks require sign-in, and t
 
 On Android, swipe the cover sideways to change songs or down to collapse the player. In Queue, drag the handles to reorder upcoming songs or tap a handle for move controls. Tap a timed lyric to seek. After you scroll the lyrics manually, automatic scrolling resumes after a short pause. Data saver disables automatic lookahead.
 
+## Import from Spotify on Android
+
+Open **Your Library → Import from Spotify** or share a playlist link from Spotify to Vynl. A public link uses the track list available in Spotify’s embedded preview, which can omit songs. For private playlists or a more complete list, choose **File** and select `Playlist1.json` or a ZIP from your [Spotify account data](https://support.spotify.com/us/article/understanding-your-data/). Choose a playlist and review the preview.
+
+Tap **Import** to search YouTube Music by title and artist. Vynl saves matches on this device in playlist order. Tap an unmatched song to choose a result or **Retry** to look up the missing songs again. The import needs no Spotify sign-in and leaves the original playlist unchanged.
+
 ## Android accounts and sync
 
 Open **Your Library → Accounts and sync → Set up accounts**. Both integrations need your own OAuth app registration. Use a stable signing key for subsequent builds.

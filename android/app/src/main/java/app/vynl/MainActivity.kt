@@ -19,6 +19,7 @@ import kotlin.math.roundToInt
 class MainActivity : Activity(), ServiceConnection {
     private val library by lazy { Library(this) }
     private val connections by lazy { Connections(this, ::select, ::draw) }
+    private val imports by lazy { Imports(this, ::select) { navigate("library") } }
     private val tabs = listOf("home", "search", "library")
     private var tab = "home"
     private var filter = "all"
@@ -87,9 +88,22 @@ class MainActivity : Activity(), ServiceConnection {
         setContentView(canvas)
         draw()
         bound = bindService(Intent(this, Playback::class.java), this, BIND_AUTO_CREATE)
+        if (state == null) sharedPlaylist(intent)
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sharedPlaylist(intent)
+    }
+
+    private fun sharedPlaylist(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        val value = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.take(4096)?.toString() ?: return
+        navigate("library")
+        imports.prompt(value)
     }
 
     override fun onSaveInstanceState(state: Bundle) {
@@ -125,6 +139,7 @@ class MainActivity : Activity(), ServiceConnection {
         draw()
     }
     override fun onDestroy() {
+        imports.destroy()
         connections.destroy()
         if (bound) unbindService(this)
         service?.changed = null
@@ -376,6 +391,12 @@ class MainActivity : Activity(), ServiceConnection {
         search = field
         fun submit() {
             hideKeyboard()
+            val input = field.text.toString().trim()
+            if ((input.contains("open.spotify.com/") || input.startsWith("spotify:playlist:")) &&
+                SpotifyImport.id(input) != null) {
+                imports.prompt(input)
+                return
+            }
             results.remove("search:$query")
             query = field.text.toString().trim()
             errors.remove("search:$query")
@@ -409,6 +430,7 @@ class MainActivity : Activity(), ServiceConnection {
         val body = column()
         page.addView(scroll(body))
         body.put(header(tr("library")))
+        imports.render(body)
         body.put(row().apply {
             inset(16, 8)
             put(icon("sync", GREEN, 24), 42, 48)
@@ -664,6 +686,10 @@ class MainActivity : Activity(), ServiceConnection {
     @Deprecated("Platform document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == Imports.PICK) {
+            if (resultCode == RESULT_OK) data?.data?.let(imports::openFile)
+            return
+        }
         if (requestCode == GOOGLE_REQUEST) {
             if (resultCode == RESULT_OK) connections.result(data)
             return

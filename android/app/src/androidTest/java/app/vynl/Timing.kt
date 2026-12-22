@@ -17,10 +17,12 @@ import java.io.File
 class Timing : Instrumentation() {
     private var query = "Coldplay"
     private var panels = false
+    private var importPreview = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         query = arguments?.getString("query") ?: query
         panels = arguments?.getString("mode") == "panels"
+        importPreview = arguments?.getString("mode") == "import"
         start()
     }
     private lateinit var player: Playback
@@ -65,6 +67,17 @@ class Timing : Instrumentation() {
         }
         try {
             check(targetContext.packageName == "app.vynl.benchmark")
+            if (importPreview) {
+                val preview = SpotifyImport.publicPlaylist("37i9dQZF1DXcBWIGoYBM5M")
+                result.putInt("tracks", preview.tracks.size)
+                val count = preview.tracks.take(3).count {
+                    SpotifyImport.match(it, SpotifyImport.search(it)) != null
+                }
+                result.putInt("matchedInFirstThree", count)
+                check(count > 0)
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             runOnMainSync {
                 val notice = TextView(activity).apply {
