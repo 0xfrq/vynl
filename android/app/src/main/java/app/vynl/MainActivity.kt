@@ -52,7 +52,12 @@ class MainActivity : Activity(), ServiceConnection {
     private var panelKey = ""
     private var lastSong: String? = null
     private var lastPage = ""
-    private var playerState = ""
+    private var transport: Symbol? = null
+    private var playbackLabel: TextView? = null
+    private var durationView: TextView? = null
+    private data class PlayerLayout(val screen: String, val song: Song?, val player: Playback?,
+                                    val timer: Boolean?, val shuffle: Boolean?, val repeat: Int?)
+    private var playerState: PlayerLayout? = null
     private val tick = object : Runnable {
         override fun run() {
             if (!active) return
@@ -185,7 +190,7 @@ class MainActivity : Activity(), ServiceConnection {
     private fun draw() {
         if (isDestroyed) return
         page.removeAllViews()
-        playerState = ""
+        playerState = null
         panel = null
         browser.detach()
         search = null
@@ -210,20 +215,35 @@ class MainActivity : Activity(), ServiceConnection {
         val song = p?.song
         if (song?.local == true && panelKey == "lyrics") panelKey = ""
         val where = if (expanded) panelKey.ifEmpty { "player" } else tab
-        val state = listOf(where, song?.id, p?.playing, p?.loading, p?.duration, p?.timerActive,
-            p?.shuffle, p?.repeatMode, p?.index).joinToString("|")
+        val state = PlayerLayout(where, song, p, p?.timerActive, p?.shuffle, p?.repeatMode)
         if (expanded && p != null && panel?.matches(p, panelKey == "lyrics") == true && panelKey.isNotEmpty()) {
             panel?.update()
             tick.run()
             return
         }
-        if (state == playerState) { tick.run(); return }
+        if (state == playerState) {
+            // A seek can switch between buffering and ready several times. Keep the cover
+            // and the seek bar attached so a pending image or a drag survives those events.
+            if (p != null) {
+                transport?.showPlayback(p.playing || p.loading)
+                playbackLabel?.text = tr(if (p.loading) "loading" else "now")
+                val duration = p.duration
+                durationView?.text = clock(duration)
+                bar?.apply { max = duration.coerceAtLeast(1); isEnabled = duration > 0 }
+                stripe?.max = duration.coerceAtLeast(1)
+            }
+            tick.run()
+            return
+        }
         playerState = state
         val moved = where != lastPage
         val changed = lastSong != song?.id
         lastPage = where
         lastSong = song?.id
         timeView = null
+        playbackLabel = null
+        durationView = null
+        transport = null
         bar = null
         stripe = null
         panel = null
@@ -417,10 +437,11 @@ class MainActivity : Activity(), ServiceConnection {
         val panel = column().apply { surface(0xFF303030.toInt(),7) }
         val line = row().apply {
             inset(7,5)
-            put(art(song) { panel.surface(it.shade(),7) },42,42)
+            put(art(song, immediate = true) { panel.surface(it.shade(),7) },42,42)
             put(songText(song,false),0,WRAP,1f)
             put(likeButton(song),48,48)
-            put(icon(if (p.playing || p.loading) "pause" else "play", WHITE, 27) { p.toggle() },48,48)
+            put(icon(if (p.playing || p.loading) "pause" else "play", WHITE, 27) { p.toggle() }
+                .also { transport = it },48,48)
             tap { hideKeyboard(); expanded = true; updatePlayer() }
             var start = 0f
             var x = 0f
@@ -453,7 +474,7 @@ class MainActivity : Activity(), ServiceConnection {
         val key = likeKey(song)
         return icon(key, if (key=="like") WHITE else GREEN,25) {
             library.toggle(song)
-            playerState = ""
+            playerState = null
             if (expanded) updatePlayer() else draw()
         }
     }
@@ -464,12 +485,15 @@ class MainActivity : Activity(), ServiceConnection {
         page.addView(screen)
         body.put(row().apply {
             put(icon("back") { back() },48,48)
-            put(label(tr(if (p.loading) "loading" else "now"),14,WHITE,true).apply { gravity = Gravity.CENTER },0,48,1f)
+            put(label(tr(if (p.loading) "loading" else "now"),14,WHITE,true).apply {
+                gravity = Gravity.CENTER
+                playbackLabel = this
+            },0,48,1f)
             put(icon("more") { options(song) },48,48)
         })
         val side = minOf(widthDp - 48, (resources.configuration.screenHeightDp * 0.437).toInt().coerceAtLeast(160), 440)
         body.put(Space(this),MATCH,12,1f)
-        val cover = art(song,7,large = !library.saver) { bitmap ->
+        val cover = art(song,7,large = !library.saver, immediate = true) { bitmap ->
             screen.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(bitmap.shade(),bitmap.shade(),DARK))
         }
         cover.swipeTracks(p, ::back)
@@ -504,7 +528,7 @@ class MainActivity : Activity(), ServiceConnection {
         body.put(row().apply {
             inset(12)
             put(timeView!!,0,WRAP,1f)
-            put(label(clock(p.duration),12,SECONDARY),WRAP)
+            put(label(clock(p.duration),12,SECONDARY).also { durationView = it },WRAP)
         })
         val playSize = if (widthDp >= 340) 68 else 52
         val mode = listOf("repeat-off","repeat-one","repeat-all")[p.repeatMode]
@@ -513,7 +537,7 @@ class MainActivity : Activity(), ServiceConnection {
             put(icon("shuffle", if (p.shuffle) GREEN else WHITE) { p.shuffle = !p.shuffle; updatePlayer() },0,52,1f)
             put(icon("previous",WHITE,33) { p.step(-1) },0,52,1f)
             put(icon(if (p.playing || p.loading) "pause" else "play",DARK,34) { p.toggle() }
-                .apply { surface(WHITE,48) },playSize,playSize)
+                .apply { surface(WHITE,48); transport = this },playSize,playSize)
             put(icon("next",WHITE,33) { p.step(1) },0,52,1f)
             put(icon(mode, if (p.repeatMode == 0) WHITE else GREEN) {
                 p.repeatMode = (p.repeatMode+1)%3

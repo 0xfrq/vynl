@@ -122,9 +122,9 @@ fun Context.label(value: String, size: Int, color: Int = WHITE, bold: Boolean = 
         includeFontPadding = false
     }
 
-fun Context.art(song: Song, radius: Int = 4, large: Boolean = false, ready: (Bitmap) -> Unit = {}): ImageView =
+fun Context.art(song: Song, radius: Int = 4, large: Boolean = false, immediate: Boolean = false, ready: (Bitmap) -> Unit = {}): ImageView =
     object : ImageView(this) {
-        private var requested = false
+        private var requested = immediate
         override fun onDraw(canvas: Canvas) {
             // A scroll view can contain hundreds of covers. Only fetch the ones being drawn.
             if (!requested) {
@@ -136,7 +136,8 @@ fun Context.art(song: Song, radius: Int = 4, large: Boolean = false, ready: (Bit
     }.apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         surface(0xFF373737.toInt(), radius)
-        setImageResource(R.drawable.record)
+        if (song.art.isBlank()) setImageResource(R.drawable.record)
+        if (immediate) Covers.show(this, song, large, ready)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
@@ -158,7 +159,16 @@ fun Activity.icon(key: String, color: Int = WHITE, size: Int = 24, action: (() -
     }
 
 // A single 24-unit grid keeps transport and navigation icons aligned at any density.
-class Symbol(context: Context, val key: String, private val tint: Int, private val size: Int) : View(context) {
+class Symbol(context: Context, key: String, private val tint: Int, private val size: Int) : View(context) {
+    var key = key
+        private set
+    fun showPlayback(active: Boolean) {
+        val next = if (active) "pause" else "play"
+        if (key == next) return
+        key = next
+        contentDescription = tr(next)
+        invalidate()
+    }
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = tint
         style = Paint.Style.STROKE

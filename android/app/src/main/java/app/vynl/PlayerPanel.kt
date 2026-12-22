@@ -41,7 +41,7 @@ class PlayerPanel(
             })
             view.put(row().apply {
                 inset(18, 10)
-                put(art(track, 5) { bitmap ->
+                put(art(track, 5, immediate = true) { bitmap ->
                     view.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(bitmap.shade(), if (lyrics) bitmap.shade() else BG, DARK))
                 }, 58, 58)
