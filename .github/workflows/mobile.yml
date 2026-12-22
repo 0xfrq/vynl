@@ -2,7 +2,7 @@ name: Vynl
 on:
   push:
     branches: [main]
-    paths: ['core/**', 'android/**', 'ios/**', 'locales/**', '.github/workflows/mobile.yml']
+    paths: ['core/**', 'android/app/src/main/**', 'android/*.sh', 'android/**/*.gradle', 'android/*.properties', 'android/app/*.pro', 'locales/**', '.github/workflows/mobile.yml']
   workflow_dispatch:
 
 permissions:
