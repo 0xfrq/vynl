@@ -35,12 +35,14 @@ final class Playback: ObservableObject {
             return .success
         }
         progress = audio.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
-            guard let self, time.seconds.isFinite else { return }
-            self.position = time.seconds
-            let duration = self.audio.currentItem?.duration.seconds ?? 0
-            if duration.isFinite && self.duration != duration { self.duration = duration; self.sync() }
-            let running = self.audio.rate > 0
-            if self.playing != running { self.playing = running; self.sync() }
+            MainActor.assumeIsolated {
+                guard let self, time.seconds.isFinite else { return }
+                self.position = time.seconds
+                let duration = self.audio.currentItem?.duration.seconds ?? 0
+                if duration.isFinite && self.duration != duration { self.duration = duration; self.sync() }
+                let running = self.audio.rate > 0
+                if self.playing != running { self.playing = running; self.sync() }
+            }
         }
     }
 
@@ -95,7 +97,7 @@ final class Playback: ObservableObject {
                 audio.replaceCurrentItem(with: item)
                 if wantsPlayback { resume() }
             } catch {
-                if !Task.isCancelled { loading = false; error = "unavailable" }
+                if !Task.isCancelled { loading = false; self.error = "unavailable" }
             }
         }
     }
@@ -117,7 +119,7 @@ final class Playback: ObservableObject {
             audio.play()
             playing = true
             sync()
-        } catch { error = "error" }
+        } catch { self.error = "error" }
     }
     func pause() { audio.pause(); wantsPlayback = false; playing = false; sync() }
     func seek(_ seconds: Double) {
