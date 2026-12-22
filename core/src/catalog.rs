@@ -78,7 +78,12 @@ fn track(row: &Value) -> Option<Value> {
         .and_then(|r| r["text"].as_str())
         .or_else(|| first(meta))
         .unwrap_or("");
-    let art = [
+    let art = artwork(row);
+    Some(json!({"id":id,"title": title,"artist":artist,"art":art}))
+}
+
+fn artwork(row: &Value) -> &str {
+    [
         &row["thumbnail"]["musicThumbnailRenderer"]["thumbnail"],
         &row["thumbnailRenderer"]["musicThumbnailRenderer"]["thumbnail"],
         &row["thumbnail"],
@@ -92,13 +97,232 @@ fn track(row: &Value) -> Option<Value> {
             .min_by_key(|i| i["width"].as_u64().unwrap_or(0).abs_diff(320))
     })
     .and_then(|i| i["url"].as_str())
-    .unwrap_or("");
-    Some(json!({"id":id,"title": title,"artist":artist,"art":art}))
+    .unwrap_or("")
+}
+
+fn text(v: &Value) -> String {
+    match v["runs"].as_array() {
+        Some(runs) => runs.iter().filter_map(|r| r["text"].as_str()).collect(),
+        None => first(v).unwrap_or("").to_owned(),
+    }
+}
+
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn entry(row: &Value) -> Option<Value> {
+    if let Some(song) = track(row) {
+        return Some(song);
+    }
+    let col =
+        |n: usize| &row["flexColumns"][n]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+    let mut title = text(&row["title"]);
+    if title.is_empty() {
+        title = text(col(0));
+    }
+    if title.trim().is_empty() {
+        return None;
+    }
+    let mut subtitle = text(&row["subtitle"]);
+    if subtitle.is_empty() {
+        subtitle = text(col(1));
+    }
+    for nav in [
+        &row["navigationEndpoint"],
+        &row["onTap"],
+        &row["title"]["runs"][0]["navigationEndpoint"],
+    ] {
+        let id = nav["browseEndpoint"]["browseId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                nav["watchPlaylistEndpoint"]["playlistId"]
+                    .as_str()
+                    .map(|p| format!("VL{p}"))
+            });
+        if let Some(id) = id.filter(|s| crate::player::valid_browse_id(s)) {
+            return Some(
+                json!({"browseId":id, "title":title, "artist":subtitle,"art":artwork(row)}),
+            );
+        }
+    }
+    None
+}
+
+fn entries(rows: &Value) -> Vec<Value> {
+    items(rows)
+        .iter()
+        .filter_map(|item| {
+            [
+                "musicResponsiveListItemRenderer",
+                "musicTwoRowItemRenderer",
+                "playlistPanelVideoRenderer",
+            ]
+            .into_iter()
+            .find_map(|k| item.get(k).and_then(entry))
+        })
+        .collect()
+}
+
+fn continuation(section: &Value) -> Option<&str> {
+    section["continuations"][0]["nextContinuationData"]["continuation"]
+        .as_str()
+        .or_else(|| {
+            items(&section["contents"]).last()?["continuationItemRenderer"]["continuationEndpoint"]
+                ["continuationCommand"]["token"]
+                .as_str()
+        })
+}
+
+// Preserve the service's ordering and keep browse targets separate from playable IDs.
+pub fn sections(page: Value) -> Value {
+    let root = &page["contents"];
+    let next = &page["continuationContents"];
+    let sec = [
+        &root["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"],
+        &root["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"],
+        &root["twoColumnBrowseResultsRenderer"]["secondaryContents"]["sectionListRenderer"],
+        &next["sectionListContinuation"], &next["musicShelfContinuation"],
+        &next["musicPlaylistShelfContinuation"]
+    ].into_iter().find(|s| s["contents"].is_array()).unwrap_or(&Value::Null);
+    let chips: Vec<_> = items(&sec["header"]["chipCloudRenderer"]["chips"])
+        .iter()
+        .filter_map(|c| {
+            let chip = &c["chipCloudChipRenderer"];
+            let selected = chip["isSelected"] == true;
+            let endpoint = if selected {
+                &chip["onDeselectedCommand"]
+            } else {
+                &chip["navigationEndpoint"]
+            };
+            let params = endpoint["browseEndpoint"]["params"].as_str().unwrap_or("");
+            let label = text(&chip["text"]);
+            (!label.is_empty() && (selected || !params.is_empty()))
+                .then(|| json!({"title":label,"params":params,"selected":selected}))
+        })
+        .collect();
+    let mut shelves = Vec::new();
+    let mut rows = Vec::new();
+    let mut more = continuation(sec);
+    for section in items(&sec["contents"]) {
+        if let Some(item) = section.get("itemSectionRenderer") {
+            rows.extend(entries(&item["contents"]));
+            continue;
+        }
+        let Some(shelf) = [
+            "musicCarouselShelfRenderer",
+            "musicShelfRenderer",
+            "musicPlaylistShelfRenderer",
+            "musicCardShelfRenderer",
+            "gridRenderer",
+        ]
+        .iter()
+        .find_map(|k| section.get(*k)) else {
+            continue;
+        };
+        let header = &shelf["header"]["musicCarouselShelfBasicHeaderRenderer"];
+        let carousel = !header.is_null();
+        let mut title = text(if carousel {
+            &header["title"]
+        } else {
+            &shelf["title"]
+        });
+        let mut list = entries(&shelf["contents"]);
+        if section.get("musicCardShelfRenderer").is_some()
+            && let Some(lead) = entry(shelf)
+        {
+            list.insert(0, lead);
+            title.clear();
+        }
+        if list.is_empty() {
+            list = entries(&shelf["items"]);
+        }
+        if !list.is_empty() {
+            let columns =
+                if carousel && !shelf["contents"][0]["musicResponsiveListItemRenderer"].is_null() {
+                    shelf["numItemsPerColumn"]
+                        .as_str()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(4)
+                        .clamp(1, 5)
+                } else {
+                    0
+                };
+            shelves.push(json!({"title":title,"carousel":carousel,"rows":columns,"items":list}));
+            if !carousel {
+                more = continuation(shelf).or(more);
+            }
+        }
+    }
+    rows.extend(entries(&sec["contents"]));
+    for action in items(&page["onResponseReceivedActions"]) {
+        let list = &action["appendContinuationItemsAction"]["continuationItems"];
+        rows.extend(entries(list));
+        if let Some(last) = items(list).last() {
+            more = last["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]
+                ["token"]
+                .as_str()
+                .or(more);
+        }
+    }
+    if !rows.is_empty() {
+        shelves.push(json!({"title":"","items":rows}));
+    }
+    let context = &page["responseContext"];
+    let signed = context["mainAppWebResponseContext"]["loggedOut"]
+        .as_bool()
+        .map(|v| !v)
+        .unwrap_or_else(|| {
+            items(&context["serviceTrackingParams"])
+                .iter()
+                .flat_map(|g| items(&g["params"]))
+                .any(|p| p["key"] == "logged_in" && p["value"] == "1")
+        });
+    let suggestions: Vec<_> = items(root)
+        .iter()
+        .flat_map(|s| items(&s["searchSuggestionsSectionRenderer"]["contents"]))
+        .filter_map(|i| {
+            i["searchSuggestionRenderer"]["navigationEndpoint"]["searchEndpoint"]["query"].as_str()
+        })
+        .take(7)
+        .collect();
+    json!({"chips":chips,"shelves":shelves,"continuation":more.unwrap_or(""),"signed":signed,"suggestions":suggestions})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserves_home_filters_cards_and_session_status() {
+        let chip = json!({"chipCloudChipRenderer":{"text":{"simpleText":"Relax"},"navigationEndpoint":{"browseEndpoint":{"params":"abc"}}}});
+        let card = json!({"musicTwoRowItemRenderer":{"navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"PLmix"}},"title":{"simpleText":"Mix"}}});
+        let song = json!({"musicTwoRowItemRenderer":{"title":{"simpleText":"Song"},"navigationEndpoint":{"watchEndpoint":{"videoId":"12345678901"}}}});
+        let shelf = json!({"musicCarouselShelfRenderer":{"header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"For "},{"text":"you"}]}}},"contents":[card,song]}});
+        let section = json!({"header":{"chipCloudRenderer":{"chips":[chip]}},"contents":[shelf],"continuations":[{"nextContinuationData":{"continuation":"next"}}]});
+        let mut page = json!({"contents":{"singleColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":section}}}]}}});
+        let home = sections(page.clone());
+        assert_eq!(home["signed"], false);
+        assert_eq!(home["chips"][0]["params"], "abc");
+        assert_eq!(home["continuation"], "next");
+        assert_eq!(home["shelves"][0]["title"], "For you");
+        assert_eq!(home["shelves"][0]["items"][0]["browseId"], "VLPLmix");
+        assert_eq!(home["shelves"][0]["items"][1]["id"], "12345678901");
+        page["responseContext"] =
+            json!({"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"1"}]}]});
+        assert_eq!(sections(page)["signed"], true);
+    }
+    #[test]
+    fn preserves_playlist_order_including_repeats() {
+        let song = json!({"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"abcdefghijk"},"title":{"simpleText":"Track"}}});
+        let page = sections(
+            json!({"continuationContents":{"musicPlaylistShelfContinuation":{"contents":[song,song]}}}),
+        );
+        assert_eq!(items(&page["shelves"][0]["items"]).len(), 2);
+        let lookup = crate::player::request("lookup:artists:a:b", "{}").unwrap();
+        assert_eq!(lookup["body"]["query"], "a:b");
+        assert!(crate::player::request("collection:../path", "{}").is_none());
+    }
     #[test]
     fn keeps_shelf_order_and_skips_albums_duplicates_and_bad_ids() {
         let song = json!({"musicResponsiveListItemRenderer":{

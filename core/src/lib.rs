@@ -11,6 +11,7 @@ pub fn run(action: &str, argument: &str, body: &str) -> String {
         "bootstrap" => player::bootstrap(body),
         "request" => player::request(argument, body),
         "catalog" => serde_json::from_str(body).ok().map(catalog::tracks),
+        "sections" => serde_json::from_str(body).ok().map(catalog::sections),
         "stream" => serde_json::from_str(body)
             .ok()
             .and_then(|v: Value| player::audio(&v, argument)),

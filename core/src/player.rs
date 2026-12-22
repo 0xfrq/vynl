@@ -63,7 +63,35 @@ pub fn request(arg: &str, settings: &str) -> Option<Value> {
             .filter(|s| safe_header(s) && !s.is_empty())
             .unwrap_or("1.20261006.10.00");
         let (endpoint, body) = match kind {
-            "home" => ("browse", json!({"browseId":"FEmusic_home"})),
+            "home" => {
+                let mut body = json!({"browseId":"FEmusic_home"});
+                if !value.is_empty() {
+                    body["params"] = value.into();
+                }
+                ("browse", body)
+            }
+            "collection" if valid_browse_id(value) => ("browse", json!({"browseId":value})),
+            "more" => ("browse", json!({"continuation":value})),
+            "more-search" => ("search", json!({"continuation":value})),
+            "suggest" => ("music/get_search_suggestions", json!({"input":value})),
+            "lookup" => {
+                let (filter, query) = value.split_once(':')?;
+                let params = match filter {
+                    "all" => "",
+                    "songs" => "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+                    "albums" => "EgWKAQIYAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+                    "artists" => "EgWKAQIgAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+                    "playlists" => "EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D",
+                    "community" => "EgeKAQQoAEABahIQAxAEEAkQDhAKEAUQERAQEBU%3D",
+                    "videos" => "EgWKAQIQAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D",
+                    _ => return None,
+                };
+                let mut body = json!({"query":query.trim()});
+                if !params.is_empty() {
+                    body["params"] = params.into();
+                }
+                ("search", body)
+            }
             "search" if !value.trim().is_empty() => (
                 "search",
                 json!({"query":value.trim(),"params":"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"}),
@@ -95,6 +123,12 @@ pub fn request(arg: &str, settings: &str) -> Option<Value> {
     Some(
         json!({"url":format!("{host}/youtubei/v1/{endpoint}?prettyPrint=false"),"headers":headers,"body":body}),
     )
+}
+
+pub fn valid_browse_id(s: &str) -> bool {
+    (3..=256).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn safe_header(s: &str) -> bool {
