@@ -1,0 +1,124 @@
+package app.vynl
+
+import android.app.*
+import android.content.*
+import android.graphics.Bitmap
+import android.os.*
+import android.provider.MediaStore
+import android.view.*
+import android.widget.TextView
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+// No music account or test hooks in the shipping app. Drive the real views and system decoder.
+class Smoke : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
+    private lateinit var activity: Activity
+    private lateinit var player: Playback
+    private fun capture(name: String) {
+        waitForIdleSync()
+        Thread.sleep(400)
+        val bmp = requireNotNull(uiAutomation.takeScreenshot())
+        File(targetContext.cacheDir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG,100,it) }
+        bmp.recycle()
+    }
+    private fun views(v: View): Sequence<View> = sequence {
+        yield(v)
+        if (v is ViewGroup) for (i in 0 until v.childCount) yieldAll(views(v.getChildAt(i)))
+    }
+    private fun click(name: String) {
+        var clicked = false
+        runOnMainSync {
+            var v = views(activity.window.decorView).lastOrNull {
+                it.contentDescription == name || (it as? TextView)?.text?.toString() == name
+            }
+            while (v != null && !v.isClickable) v = v.parent as? View
+            clicked = v?.performClick() == true
+        }
+        check(clicked) { "No action for $name" }
+        waitForIdleSync()
+    }
+    private fun waitUntil(test: () -> Boolean) {
+        repeat(100) {
+            var ok = false
+            runOnMainSync { ok = test() }
+            if (ok) return
+            Thread.sleep(100)
+        }
+        error("Timed out waiting for playback")
+    }
+
+    private fun fixture(): Song {
+        val resolver = targetContext.contentResolver
+        val uri = requireNotNull(resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME,"vynl-test.wav")
+            put(MediaStore.Audio.Media.MIME_TYPE,"audio/wav")
+        }))
+        val size = 16000 * 60
+        val wav = ByteBuffer.allocate(size+44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(size+36); put("WAVEfmt ".toByteArray())
+            putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000)
+            putShort(2); putShort(16); put("data".toByteArray()); putInt(size)
+        }
+        requireNotNull(resolver.openOutputStream(uri)).use { it.write(wav.array()) }
+        return Song(uri.toString(),"Playback test","Local audio","")
+    }
+
+    override fun onStart() {
+        val result = Bundle()
+        try {
+            val test = fixture()
+            val library = Library(targetContext)
+            library.save("favorites",emptyList())
+            library.save("history",emptyList())
+            activity = startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val latch = CountDownLatch(1)
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(n: ComponentName,b: IBinder) {
+                    player = (b as Playback.Link).service
+                    latch.countDown()
+                }
+                override fun onServiceDisconnected(n: ComponentName) {}
+            }
+            targetContext.bindService(Intent(targetContext,Playback::class.java),connection,Context.BIND_AUTO_CREATE)
+            check(latch.await(8,TimeUnit.SECONDS))
+            Thread.sleep(6000)
+            capture("home")
+            click(Core.tr("search"))
+            capture("search")
+            click(Core.tr("library"))
+            capture("library")
+            runOnMainSync { player.play(listOf(test,test.copy(title="Test two")),0) }
+            waitUntil { player.playing && player.position > 100 }
+            click(Core.tr("like"))
+            check(library.songs("favorites").size == 1)
+            click("Playback test")
+            capture("player")
+            click(Core.tr("pause"))
+            waitUntil { !player.playing }
+            click(Core.tr("play"))
+            waitUntil { player.playing }
+            click(Core.tr("next"))
+            waitUntil { player.playing && player.index == 1 }
+            click(Core.tr("previous"))
+            waitUntil { player.playing && player.index == 0 }
+            click(Core.tr("shuffle"))
+            click(Core.tr("repeat-off"))
+            runOnMainSync { player.seek(6000) }
+            waitUntil { player.shuffle && player.repeatMode == 1 && player.position >= 5500 }
+            click(Core.tr("back"))
+            click(Core.tr("pause"))
+            targetContext.unbindService(connection)
+            targetContext.contentResolver.delete(android.net.Uri.parse(test.id),null,null)
+            result.putString("checks","passed")
+            finish(Activity.RESULT_OK,result)
+        } catch (e: Throwable) {
+            android.util.Log.e("Vynl","Smoke test",e)
+            result.putString("failure",e.stackTraceToString())
+            finish(Activity.RESULT_CANCELED,result)
+        }
+    }
+}

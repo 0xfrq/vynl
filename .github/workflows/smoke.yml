@@ -1,0 +1,42 @@
+name: Android device check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['android/app/src/androidTest/**', '.github/workflows/smoke.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: bash android/native.sh x86_64
+      - run: gradle -p android :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
+      - name: Enable hardware acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_4
+          disable-animations: true
+          script: bash android/check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-check
+          path: device-check/
