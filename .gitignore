@@ -13,6 +13,7 @@ local.properties
 *.ipa
 *.log
 /ios/*.xcodeproj/
+/ios/Info.plist
 DerivedData/
 .DS_Store
 .env

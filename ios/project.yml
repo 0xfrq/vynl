@@ -1,0 +1,31 @@
+name: Vynl
+options:
+  deploymentTarget:
+    iOS: '16.0'
+targets:
+  Vynl:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.vynl
+        PRODUCT_NAME: Vynl
+        SWIFT_VERSION: '5.0'
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/../core/vynl.h
+        OTHER_LDFLAGS: $(inherited) -lvynl -lc++
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../core/target/aarch64-apple-ios-sim/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../core/target/aarch64-apple-ios/release
+    info:
+      path: Info.plist
+      properties:
+        CFBundleShortVersionString: '0.1.0'
+        CFBundleVersion: '1'
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+schemes:
+  Vynl:
+    build:
+      targets:
+        Vynl: all
