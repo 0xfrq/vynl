@@ -294,7 +294,7 @@ class MainActivity : Activity(), ServiceConnection {
     private fun home() {
         val body = column()
         page.addView(scroll(body))
-        body.put(header(tr("youtube")))
+        body.put(header(tr("app-name")))
         browser.home(body)
     }
 
