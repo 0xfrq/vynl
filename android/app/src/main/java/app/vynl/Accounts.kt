@@ -28,6 +28,23 @@ import javax.net.ssl.HttpsURLConnection
 private const val TOKEN = "https://accounts.spotify.com/api/token"
 const val REDIRECT = "http://127.0.0.1:43827/callback"
 const val GOOGLE_REQUEST = 490
+const val SPOTIFY_DASHBOARD = "https://developer.spotify.com/dashboard"
+private const val SPOTIFY_API = "https://api.spotify.com/v1/"
+
+class SpotifyAccess(val key: String) : IOException()
+
+// A successful OAuth callback can still be followed by a rejected profile request.
+fun spotifyFailure(status: Int, profile: Boolean, renewal: Boolean, detail: String): String? {
+    if (status == 403) {
+        if (detail.contains("premium", ignoreCase = true)) return "spotify-premium"
+        if (detail.contains("user may not be registered", ignoreCase = true) ||
+            detail.contains("allowlist", ignoreCase = true)) return "spotify-users"
+        if (profile) return "spotify-profile"
+    }
+    if ((status == 400 && renewal) || (status == 401 && profile)) return "spotify-reconnect"
+    return null
+}
+
 private fun encode(bytes: ByteArray) =
     Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAFE)
 private fun form(values: Map<String, String>) =
@@ -47,7 +64,22 @@ private fun request(url: String, token: String? = null, body: String? = null): J
                 if (url == TOKEN) "application/x-www-form-urlencoded" else "application/json")
             connection.outputStream.use { it.write(body.toByteArray()) }
         }
-        if (connection.responseCode !in 200..299) throw HttpFailure(connection.responseCode)
+        val status = connection.responseCode
+        if (status !in 200..299) {
+            if (url == TOKEN || url.startsWith(SPOTIFY_API)) {
+                // Only classify provider errors. Never pass the response body to the UI or logs.
+                val detail = if (status == 403) runCatching {
+                    connection.errorStream?.bufferedReader()?.use { reader ->
+                        val buffer = CharArray(4096)
+                        String(buffer, 0, reader.read(buffer).coerceAtLeast(0))
+                    }
+                }.getOrNull().orEmpty() else ""
+                val key = spotifyFailure(status, url == SPOTIFY_API + "me",
+                    url == TOKEN && body?.contains("grant_type=refresh_token") == true, detail)
+                if (key != null) throw SpotifyAccess(key)
+            }
+            throw HttpFailure(status)
+        }
         val data = connection.inputStream.bufferedReader().use { it.readText() }
         return if (data.isBlank()) JSONObject() else JSONObject(data)
     } finally { connection.disconnect() }
@@ -58,6 +90,9 @@ class Accounts(private val activity: Activity) {
     val clientId get() = store.getString("client", "").orEmpty()
     val googleName get() = store.getString("googleName", "").orEmpty()
     val spotifyName get() = store.getString("spotifyName", "").orEmpty()
+    val spotifyPending get() = spotifyName.isEmpty() && store.contains("refresh") && clientId.isNotEmpty()
+    val dashboard get() = if (clientId.matches(Regex("[a-zA-Z0-9]{32}")))
+        "$SPOTIFY_DASHBOARD/$clientId" else SPOTIFY_DASHBOARD
     val linkKey get() = "pairs/" + store.getString("googleId", "") + "/" + store.getString("spotifyId", "")
     private var googleToken = ""
     private var googleExpiry = 0L
@@ -150,7 +185,10 @@ class Accounts(private val activity: Activity) {
             tokens(clientId, mapOf("grant_type" to "refresh_token", "refresh_token" to refresh))
         }
         return try {
-            request("https://api.spotify.com/v1/$path", spotifyToken, body?.toString())
+            request(SPOTIFY_API + path, spotifyToken, body?.toString())
+        } catch (error: SpotifyAccess) {
+            if (error.key == "spotify-reconnect") spotifyToken = ""
+            throw error
         } catch (error: HttpFailure) {
             if (error.status == 401) spotifyToken = ""
             throw error
@@ -191,11 +229,15 @@ class Accounts(private val activity: Activity) {
             }
             tokens(id, mapOf("grant_type" to "authorization_code", "code" to code,
                 "redirect_uri" to REDIRECT, "code_verifier" to verifier))
-            val profile = spotify("me")
-            store.edit().putString("spotifyId", profile.getString("id"))
-                .putString("spotifyName", if (profile.isNull("display_name")) profile.getString("id")
-                    else profile.getString("display_name")).apply()
+            identifySpotify()
         } finally { server.close(); callback = null }
+    }
+
+    fun identifySpotify() {
+        val profile = spotify("me")
+        val id = profile.getString("id")
+        val name = if (profile.isNull("display_name")) id else profile.getString("display_name").ifBlank { id }
+        store.edit().putString("spotifyId", id).putString("spotifyName", name).apply()
     }
 
     fun cancel() { callback?.close() }

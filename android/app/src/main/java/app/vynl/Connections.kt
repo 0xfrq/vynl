@@ -38,12 +38,35 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
             .setPositiveButton(tr("close"), null))
     }
 
-    private fun errorText(error: Throwable): String = tr(when ((error as? HttpFailure)?.status) {
+    private fun errorText(error: Throwable): String = if (error is SpotifyAccess) tr(error.key)
+    else tr(when ((error as? HttpFailure)?.status) {
         401 -> "reconnect"
         403, 404 -> "access-error"
         429 -> "sync-rate"
         else -> "sync-failed"
     })
+
+    private fun retrySpotify() {
+        runJob(accounts::identifySpotify) { show() }
+    }
+
+    private fun showError(error: Throwable) {
+        if (error !is SpotifyAccess) return message(errorText(error))
+        val builder = AlertDialog.Builder(host).setTitle(tr("spotify")).setMessage(errorText(error))
+            .setNegativeButton(tr("close"), null)
+        if (error.key == "spotify-reconnect") {
+            builder.setPositiveButton(tr("setup")) { _, _ -> setup() }
+        } else {
+            builder.setPositiveButton(tr("spotify-console")) { _, _ ->
+                runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(accounts.dashboard))) }
+                    .onFailure { message(accounts.dashboard) }
+            }
+            if (accounts.spotifyPending) {
+                builder.setNeutralButton(tr("spotify-verify")) { _, _ -> retrySpotify() }
+            }
+        }
+        showDialog(builder)
+    }
 
     private fun <T> runJob(job: () -> T, cancelable: Boolean = true, done: (T) -> Unit) {
         if (busy) return
@@ -56,7 +79,7 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
                 busy = false
                 if (host.isDestroyed || host.isFinishing) return@post
                 dialog?.dismiss()
-                answer.onSuccess(done).onFailure { message(errorText(it)) }
+                answer.onSuccess(done).onFailure(::showError)
             }
         }
         val loading = AlertDialog.Builder(host).setMessage(tr("sync-loading")).setCancelable(false)
@@ -101,9 +124,17 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
         body.put(row(tr("youtube"), name.ifEmpty { tr("login-google") }) {
             if (name.isEmpty()) google(::show) else accountMenu(true)
         })
-        body.put(row(tr("spotify"), accounts.spotifyName.ifEmpty { tr("login-spotify") }) {
-            if (accounts.spotifyName.isEmpty()) setup() else accountMenu(false)
-        })
+        if (accounts.spotifyPending) {
+            body.put(row(tr("spotify-check"), tr("spotify-pending"), ::retrySpotify))
+            body.put(row(tr("disconnect") + " · " + tr("spotify"), "") {
+                accounts.disconnect(false)
+                show()
+            })
+        } else {
+            body.put(row(tr("spotify"), accounts.spotifyName.ifEmpty { tr("login-spotify") }) {
+                if (accounts.spotifyName.isEmpty()) setup() else accountMenu(false)
+            })
+        }
         body.put(row(tr("setup"), tr("setup-hint"), ::setup))
         if (connected) {
             val links = sync.links()
@@ -159,7 +190,7 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
         link("google-console", "https://console.cloud.google.com/auth/clients")
         body.put(label(tr("spotify-config"), 14, SECONDARY, lines = 6))
         body.put(label(REDIRECT, 14, WHITE, true, 3).apply { inset(0, 8); setTextIsSelectable(true) })
-        link("spotify-console", "https://developer.spotify.com/dashboard")
+        link("spotify-console", accounts.dashboard)
         val field = EditText(host).apply {
             setSingleLine()
             hint = tr("client-id")
