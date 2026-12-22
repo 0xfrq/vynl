@@ -10,6 +10,7 @@ import android.util.Base64
 import app.vynl.Core.tr
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import org.json.JSONObject
 import java.io.IOException
@@ -103,14 +104,17 @@ class Accounts(private val activity: Activity) {
     private var spotifyToken = ""
     private var spotifyExpiry = 0L
     private var resumeGoogle: (() -> Unit)? = null
-    private var googleFailed: (() -> Unit)? = null
     @Volatile private var callback: ServerSocket? = null
 
-    fun authorize(onError: () -> Unit, interactive: Boolean = true, done: () -> Unit) {
+    fun authorize(onError: (Int?) -> Unit, interactive: Boolean = true, done: () -> Unit) {
         val ticket = ++authorization
         if (googleToken.isNotEmpty() && System.currentTimeMillis() < googleExpiry) return done()
         resumeGoogle = done
-        googleFailed = onError
+        fun fail(error: Throwable) {
+            if (ticket != authorization) return
+            resumeGoogle = null
+            onError((error as? ApiException)?.statusCode)
+        }
         val request = AuthorizationRequest.builder().setRequestedScopes(
             listOf(Scope("https://www.googleapis.com/auth/youtube.force-ssl"))
         ).build()
@@ -119,29 +123,35 @@ class Accounts(private val activity: Activity) {
                 if (ticket != authorization) return@addOnSuccessListener
                 runCatching {
                     if (result.hasResolution()) {
-                        if (!interactive) { resumeGoogle = null; googleFailed = null; return@runCatching }
+                        if (!interactive) { resumeGoogle = null; return@runCatching }
                         activity.startIntentSenderForResult(requireNotNull(result.pendingIntent).intentSender,
                             GOOGLE_REQUEST, null, 0, 0, 0)
                     } else accept(requireNotNull(result.accessToken))
-                }.onFailure { onError() }
-            }.addOnFailureListener(activity) { if (ticket == authorization) onError() }
+                }.onFailure(::fail)
+            }.addOnFailureListener(activity) { fail(it) }
     }
 
     private fun accept(token: String) {
         verified = false
         googleToken = token
         googleExpiry = System.currentTimeMillis() + 3000000
-        resumeGoogle?.invoke()
+        val resume = resumeGoogle
         resumeGoogle = null
-        googleFailed = null
+        resume?.invoke()
     }
 
-    fun googleResult(intent: Intent?, fallback: () -> Unit) {
-        if (resumeGoogle == null) { fallback(); return }
-        runCatching {
+    fun googleResult(intent: Intent?, onError: (Int?) -> Unit, fallback: () -> Unit) {
+        val token = runCatching {
             val result = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(requireNotNull(intent))
-            accept(requireNotNull(result.accessToken))
-        }.onFailure { googleFailed?.invoke() }
+            requireNotNull(result.accessToken)
+        }.getOrElse {
+            resumeGoogle = null
+            onError((it as? ApiException)?.statusCode)
+            return
+        }
+        // Activity recreation can clear the pending navigation while the chooser is open.
+        if (resumeGoogle == null) resumeGoogle = fallback
+        accept(token)
     }
 
     fun google(path: String, body: JSONObject? = null): JSONObject {
@@ -267,7 +277,6 @@ class Accounts(private val activity: Activity) {
             authorization++
             verified = false
             resumeGoogle = null
-            googleFailed = null
             googleToken = ""
             store.edit().remove("googleId").remove("googleName").remove("avatar").apply()
         } else {

@@ -624,7 +624,8 @@ class MainActivity : Activity(), ServiceConnection {
             return
         }
         if (requestCode == GOOGLE_REQUEST) {
-            connections.result(if (resultCode == RESULT_OK) data else null)
+            // Google Play services can include its failure status in a canceled result.
+            connections.result(data)
             return
         }
         if (requestCode != 100 || resultCode != RESULT_OK || data == null) return

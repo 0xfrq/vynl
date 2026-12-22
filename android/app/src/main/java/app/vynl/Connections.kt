@@ -108,7 +108,7 @@ class Connections(private val host: Activity, private val openPlaylist: (String,
 
     private fun google(next: () -> Unit) {
         val previous = accounts.store.getString("googleId", null)
-        accounts.authorize({ message(tr("google-error")) }) {
+        accounts.authorize(::googleIssue) {
             runJob({ accounts.identifyGoogle() }) {
                 refresh()
                 if (previous != null && previous != accounts.store.getString("googleId", null)) show()
@@ -117,9 +117,20 @@ class Connections(private val host: Activity, private val openPlaylist: (String,
         }
     }
 
-    fun result(intent: Intent?) {
-        if (intent == null) message(tr("google-canceled")) else accounts.googleResult(intent, ::show)
+    private fun googleIssue(code: Int?) {
+        val detail = when (code) {
+            null, 16, 12501 -> tr("google-canceled")
+            7 -> tr("offline")
+            else -> tr("google-error")
+        }
+        val status = code?.let { " ($it)" }.orEmpty()
+        showDialog(AlertDialog.Builder(host).setTitle(tr("login-google")).setMessage(detail + status)
+            .setPositiveButton(tr("retry")) { _, _ -> connect() }
+            .setNeutralButton(tr("setup")) { _, _ -> setup() }
+            .setNegativeButton(tr("close"), null))
     }
+
+    fun result(intent: Intent?) = accounts.googleResult(intent, ::googleIssue) { google(::show) }
 
     private fun row(title: String, detail: String, action: () -> Unit) = with(host) {
         column().apply {
