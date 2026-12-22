@@ -1,0 +1,10 @@
+<resources>
+    <style name="Vynl" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#1ED760</item>
+        <item name="android:windowBackground">#121212</item>
+        <item name="android:statusBarColor">#121212</item>
+        <item name="android:navigationBarColor">#090909</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

@@ -1,0 +1,1 @@
+-keep class app.vynl.Core { public static native <methods>; }

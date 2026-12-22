@@ -1,11 +1,13 @@
 //! Platform code performs the HTTP request and gives us the response body.
 mod bridge;
 mod catalog;
+mod locale;
 mod player;
 use serde_json::Value;
 
 pub fn run(action: &str, argument: &str, body: &str) -> String {
     match action {
+        "strings" => Some(locale::messages(argument)),
         "bootstrap" => player::bootstrap(body),
         "request" => player::request(argument, body),
         "catalog" => serde_json::from_str(body).ok().map(catalog::tracks),
