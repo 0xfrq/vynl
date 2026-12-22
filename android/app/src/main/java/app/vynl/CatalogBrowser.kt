@@ -20,6 +20,7 @@ class CatalogBrowser(
     private val play: (List<Song>, Int) -> Unit,
     private val options: (Song) -> Unit,
     private val refresh: () -> Unit,
+    private val showPlaylist: (PlaylistPage) -> Unit,
     private val playing: () -> Boolean
 ) {
     private val pages = linkedMapOf<String, CatalogPage>()
@@ -88,13 +89,6 @@ class CatalogBrowser(
         pages[key] = result
     }
 
-    fun privatePlaylist(name: String, tracks: List<Song>) {
-        val card = Card(name, tr("youtube"), tracks.firstOrNull()?.art.orEmpty(), "private", null)
-        store("private", CatalogPage.tracks(tracks))
-        positions.remove("private")
-        open(card)
-    }
-
     private fun chipRow(body: LinearLayout, items: List<Chip>, choose: (String) -> Unit) = with(host) {
         if (items.isEmpty()) return@with
         val strip = row().apply { inset(12, 1) }
@@ -130,17 +124,42 @@ class CatalogBrowser(
 
     fun home(body: LinearLayout) = display(body, "home:$homeParams")
 
-    fun savedPlaylists() {
-        open(Card(tr("open-playlists"), connections.name, connections.avatar, "FEmusic_liked_playlists", null))
+    fun savedPlaylists() = external("library/playlists")
+
+    fun isPlaylist(card: Card) = card.target.startsWith("VL") || card.target.startsWith("MPRE") ||
+        card.target.startsWith("owned-")
+
+    private fun playlist(card: Card, key: String, result: CatalogPage): PlaylistPage {
+        val page = if (card.target.startsWith("MPRE")) result.albumArt(card.image) else result
+        val songs = page.shelves.firstOrNull { it.songs.isNotEmpty() }?.songs.orEmpty()
+        val more: (((PlaylistPage?) -> Unit) -> Unit)? = if (page.continuation.isEmpty()) null else { done ->
+            val ticket = revision
+            val token = connections.session.takeIf { page.signed }
+            request = Music.io.submit {
+                val answer = runCatching { Music.catalog("more:" + page.continuation, token) }
+                Music.main.post {
+                    if (ticket != revision || host.isDestroyed) return@post
+                    val next = answer.getOrNull()
+                    if (next == null || next.shelves.isEmpty()) done(null)
+                    else {
+                        val merged = page.append(next)
+                        store(key, merged)
+                        done(playlist(card, key, merged))
+                    }
+                }
+            }
+        }
+        return PlaylistPage(card.title, card.byline.ifBlank { tr("youtube") }, card.image, songs, loadMore = more)
     }
+
     fun collection(body: LinearLayout, card: Card) = with(host) {
         body.put(row().apply {
             inset(8, 6)
             put(icon("back") { back() }, 48, 48)
             put(label(card.title, 20, WHITE, true, 2).apply { inset(8) }, 0, WRAP, 1f)
-            if (card.target != "private") put(icon("sync") { reload("collection:" + card.target) }, 48, 48)
+            put(icon("sync") { reload("collection:" + card.target) }, 48, 48)
         })
-        display(body, if (card.target == "private") "private" else "collection:" + card.target, card)
+        display(body, "collection:" + card.target, card)
     }
 
     fun newQuery(query: String) {
@@ -204,7 +223,11 @@ class CatalogBrowser(
         val scroller = generateSequence(body.parent) { it.parent }.filterIsInstance<ScrollView>().firstOrNull()
         val version = revision
         fun render(source: CatalogPage) {
-            val page = if (card != null && card.target.startsWith("MPRE")) source.albumArt(card.image) else source
+            if (card != null && isPlaylist(card) && source.shelves.any { it.songs.isNotEmpty() }) {
+                showPlaylist(playlist(card, key, source))
+                return
+            }
+            val page = source
             content.removeAllViews()
             if (key.startsWith("home:")) header(content, page)
             if (card != null && page.shelves.isNotEmpty()) hero(content, card, page)
@@ -212,11 +235,14 @@ class CatalogBrowser(
                 val message = if (key.startsWith("home:")) "no-home" else "empty"
                 content.put(host.label(tr(message), 15, SECONDARY, lines = 3).apply { inset(16, 16) })
                 content.put(button("retry") { reload(key) })
-                if (card != null && card.target != "private") content.put(button("open-ytm") { external("browse/" + card.target) })
+                if (card != null && !card.target.startsWith("owned-")) content.put(button("open-ytm") { external("browse/" + card.target) })
             }
             for ((index, shelf) in page.shelves.withIndex()) {
                 shelf(content, shelf)
-                if (key == "home:" && index == 0 && !page.signed) radioShelf(content)
+                if (key == "home:" && index == 0 && !page.signed) {
+                    val seed = if (page.library) shelf.songs.firstOrNull() else null
+                    radioShelf(content, seed)
+                }
             }
             if (page.continuation.isNotEmpty()) {
                 val footer = host.column()
@@ -246,8 +272,17 @@ class CatalogBrowser(
             (if (key.startsWith("lookup:")) "more-search:" else "more:") + before.continuation
         request = Music.io.submit {
             val answer = runCatching {
-                val result = if (action.startsWith("search:")) CatalogPage.tracks(Music.browse(action))
-                    else Music.catalog(action, if (before?.signed == false) null else token)
+                val result = when {
+                    action.startsWith("search:") -> CatalogPage.tracks(Music.browse(action))
+                    action.startsWith("collection:owned-") ->
+                        CatalogPage.tracks(connections.playlist(action.removePrefix("collection:owned-")))
+                    action == "home:@public" -> Music.catalog("home:")
+                    action == "home:" && token != null -> {
+                        val home = runCatching { Music.catalog(action, token) }.getOrNull()
+                        if (home?.signed == true) home else connections.accountHome()
+                    }
+                    else -> Music.catalog(action, if (before?.signed == false) null else token)
+                }
                 before?.append(result) ?: result
             }
             Music.main.post {
@@ -268,7 +303,7 @@ class CatalogBrowser(
     }
 
     private fun header(body: LinearLayout, page: CatalogPage) = with(host) {
-        val title = if (page.signed) connections.name else tr("guest-feed")
+        val title = if (page.signed || page.library) connections.name else tr("guest-feed")
         body.put(row().apply {
             inset(16)
             put(label(title, 14, SECONDARY).apply {
@@ -282,13 +317,21 @@ class CatalogBrowser(
             }
             put(icon("sync", WHITE, 20) { reload(current) }.apply { contentDescription = tr("refresh") }, 44, 48)
         })
-        if (!page.signed && connections.session != null) {
-            body.put(label(tr("feed-unavailable"), 14, SECONDARY, lines = 3).apply { inset(16) })
-            body.put(button("open-ytm") { external("") })
+        if (page.library || (!page.signed && connections.session != null)) {
+            chipRow(body, listOf(Chip(tr("account-home"), "", page.library),
+                Chip(tr("discover"), "@public", !page.library),
+                Chip(tr("official-home"), "@official", false))) {
+                if (it == "@official") external("") else { homeParams = it; refresh() }
+            }
+            if (page.library) {
+                body.put(label(tr("account-home-note"), 13, SECONDARY, lines = 4).apply { inset(16, 8) })
+                return@with
+            }
         }
         if (page.chips.isNotEmpty() || homeParams.isNotEmpty()) {
-            val chips = listOf(Chip(tr("all"), "", homeParams.isEmpty())) + page.chips
-            chipRow(body, chips) { homeParams = it; refresh() }
+            val base = if (!page.signed && connections.session != null) "@public" else ""
+            val chips = listOf(Chip(tr("all"), base, homeParams == base)) + page.chips
+            chipRow(body, chips) { homeParams = it.ifEmpty { base }; refresh() }
         }
     }
 
@@ -309,8 +352,8 @@ class CatalogBrowser(
         })
     }
 
-    private fun radioShelf(body: LinearLayout) {
-        val seed = library.songs("history").firstOrNull { !it.local } ?: return
+    private fun radioShelf(body: LinearLayout, accountSeed: Song?) {
+        val seed = accountSeed ?: library.songs("history").firstOrNull { !it.local } ?: return
         val key = "radio:" + seed.id
         val slot = host.column()
         body.put(slot)

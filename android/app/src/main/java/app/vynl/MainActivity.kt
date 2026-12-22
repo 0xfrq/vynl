@@ -19,18 +19,42 @@ class MainActivity : Activity(), ServiceConnection {
     private val library by lazy { Library(this) }
     private val connections by lazy { Connections(this, ::showPlaylist, ::accountsChanged) }
     private val browser: CatalogBrowser by lazy {
-        CatalogBrowser(this, connections, library, ::select, ::options, ::draw) { service?.playing == true }
+        CatalogBrowser(this, connections, library, ::select, ::options, ::draw, ::openPlaylist) { service?.playing == true }
     }
 
     private fun accountsChanged() {
+        playlist = null
         browser.clear()
         draw()
     }
 
     private fun showPlaylist(name: String, songs: List<Song>) {
-        browser.privatePlaylist(name, songs)
+        openPlaylist(PlaylistPage(name, connections.name.ifEmpty { tr("youtube") }, "", songs))
     }
-    private val imports by lazy { Imports(this, ::select) { navigate("library") } }
+    private var playlist: PlaylistPage? = null
+    private fun openPlaylist(next: PlaylistPage) {
+        playlist?.takeIf { it.title == next.title && it.owner == next.owner }?.let {
+            next.first = it.first
+            next.offset = it.offset
+            next.query = it.query
+            next.shuffle = it.shuffle
+        }
+        playlist = next
+        draw()
+    }
+    private fun playPlaylist(songs: List<Song>, at: Int, shuffle: Boolean) {
+        val player = service ?: return
+        hideKeyboard()
+        player.shuffle = false
+        if (shuffle) {
+            val queue = songs.toMutableList()
+            val first = queue.removeAt(at)
+            queue.shuffle()
+            queue.add(0, first)
+            player.play(queue, 0)
+        } else player.play(songs, at)
+    }
+    private val imports by lazy { Imports(this, ::select, ::openPlaylist) { navigate("library") } }
     private val tabs = listOf("home", "search", "library")
     private var tab = "home"
     private var query = ""
@@ -171,6 +195,10 @@ class MainActivity : Activity(), ServiceConnection {
         when {
             expanded && panelKey.isNotEmpty() -> { panelKey = ""; updatePlayer() }
             expanded -> { expanded = false; draw() }
+            playlist != null -> {
+                playlist = null
+                if (browser.detail == null || !browser.back()) draw()
+            }
             browser.back() -> Unit
             tab != "home" -> navigate("home")
             else -> moveTaskToBack(true)
@@ -180,6 +208,7 @@ class MainActivity : Activity(), ServiceConnection {
     private fun navigate(key: String) {
         hideKeyboard()
         tab = key
+        playlist = null
         browser.reset()
         expanded = false
         panelKey = ""
@@ -196,7 +225,11 @@ class MainActivity : Activity(), ServiceConnection {
         search = null
         if (!expanded) {
             val detail = browser.detail
-            if (detail != null) {
+            val list = playlist
+            if (list != null) {
+                val screen = PlaylistScreen(this, list, ::back, ::playPlaylist, ::options, { service?.song?.id }, ::openPlaylist)
+                page.addView(screen.build())
+            } else if (detail != null) {
                 val body = column()
                 page.addView(scroll(body))
                 browser.collection(body, detail)

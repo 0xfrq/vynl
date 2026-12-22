@@ -76,6 +76,7 @@ object Music {
                 check(request != null && url in catalogUrls)
                 http.instanceFollowRedirects = false
                 http.setRequestProperty("Authorization", "Bearer $account")
+                http.setRequestProperty("X-Goog-Request-Time", (System.currentTimeMillis() / 1000).toString())
             }
             if (agent != null) http.setRequestProperty("User-Agent", agent)
             if (url == "https://music.youtube.com/") {
@@ -89,10 +90,25 @@ object Music {
                 http.doOutput = true
                 http.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 val headers = request.getJSONObject("headers")
-                for (key in headers.keys()) http.setRequestProperty(key, headers.getString(key))
+                for (key in headers.keys()) {
+                    // X-Origin is used by the browser cookie flow. Android sends OAuth.
+                    if (account != null && key != "User-Agent") continue
+                    http.setRequestProperty(key, headers.getString(key))
+                }
                 http.outputStream.use { it.write(request.getJSONObject("body").toString().toByteArray()) }
             }
-            if (http.responseCode !in 200..299) throw HttpFailure(http.responseCode)
+            if (http.responseCode !in 200..299) {
+                if (account != null) {
+                    val status = runCatching {
+                        val input = http.errorStream ?: return@runCatching null
+                        val buffer = CharArray(4096)
+                        val text = input.bufferedReader().use { String(buffer, 0, it.read(buffer).coerceAtLeast(0)) }
+                        JSONObject(text).getJSONObject("error").optString("status")
+                    }.getOrNull()?.takeIf { it in setOf("INVALID_ARGUMENT", "UNAUTHENTICATED", "PERMISSION_DENIED", "FAILED_PRECONDITION") }
+                    android.util.Log.i("VynlCatalog", "Catalog HTTP ${http.responseCode} ${status.orEmpty()}")
+                }
+                throw HttpFailure(http.responseCode)
+            }
             return http.inputStream.use { input ->
                 val bytes = ByteArrayOutputStream()
                 val block = ByteArray(16384)
@@ -129,25 +145,49 @@ object Music {
     }
 
     private val catalogUrls = setOf("browse", "search", "music/get_search_suggestions", "next")
-        .map { "https://music.youtube.com/youtubei/v1/$it?prettyPrint=false" }.toSet()
+        .flatMap { path -> listOf("https://music.youtube.com/youtubei/v1/$path?prettyPrint=false",
+            "https://youtubei.googleapis.com/youtubei/v1/$path?alt=json") }.toSet()
 
     fun catalog(action: String, account: String? = null): CatalogPage {
         val request = JSONObject(Core.run("request", action, bootstrap()))
         val url = request.getString("url")
         check(url in catalogUrls)
         fun read(token: String?): CatalogPage {
-            val bytes = fetch(url, request, limit = 8_000_000, account = token)
-            return CatalogPage.parse(JSONObject(Core.run("sections", "", String(bytes))), token != null)
+            val endpoint = if (token == null) url else url.substringBefore('?')
+                .replace("https://music.youtube.com/", "https://youtubei.googleapis.com/") + "?alt=json"
+            val body = if (token == null) request else oauthRequest(request)
+            val bytes = fetch(endpoint, body, limit = 8_000_000, account = token)
+            val result = CatalogPage.parse(JSONObject(Core.run("sections", "", String(bytes))), token != null)
+            if (token != null && action.startsWith("home:")) {
+                android.util.Log.i("VynlCatalog", "OAuth home signed=${result.signed}, shelves=${result.shelves.size}")
+            }
+            return result
         }
-        if (account != null) {
+        if (account != null && (action == "home:" || !guestCatalog)) {
             try {
                 val response = read(account)
+                if (action == "home:") guestCatalog = !response.signed
                 if (response.shelves.isNotEmpty() || response.suggestions.isNotEmpty() || response.signed) return response
             } catch (error: HttpFailure) {
                 if (error.status !in listOf(400, 401, 403)) throw error
+                if (action == "home:") guestCatalog = true
             }
         }
         return read(null)
+    }
+
+    @Volatile private var guestCatalog = false
+
+    private fun oauthRequest(guest: JSONObject): JSONObject {
+        val request = JSONObject(guest.toString())
+        val context = request.getJSONObject("body").getJSONObject("context")
+        context.put("user", JSONObject())
+        context.getJSONObject("client").apply {
+            remove("visitorData")
+            remove("originalUrl")
+            remove("platform")
+        }
+        return request
     }
 
     fun browse(action: String): List<Song> {

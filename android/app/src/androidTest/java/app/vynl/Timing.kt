@@ -20,6 +20,7 @@ class Timing : Instrumentation() {
     private var importPreview = false
     private var artwork = false
     private var catalog = false
+    private var playlist = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         query = arguments?.getString("query") ?: query
@@ -27,6 +28,7 @@ class Timing : Instrumentation() {
         importPreview = arguments?.getString("mode") == "import"
         artwork = arguments?.getString("mode") == "art"
         catalog = arguments?.getString("mode") == "catalog"
+        playlist = arguments?.getString("mode") == "playlist"
         start()
     }
     private lateinit var player: Playback
@@ -136,6 +138,51 @@ class Timing : Instrumentation() {
                 }
                 result.putInt("matchedInFirstThree", count)
                 check(count > 0)
+                finish(Activity.RESULT_OK, result)
+                return
+            }
+            if (playlist) {
+                val tracks = Music.browse("search:$query").take(14)
+                check(tracks.size >= 4)
+                val title = "Vynl Weekend"
+                val items = tracks + Song("source-15", "Unmatched", "Example", "")
+                val data = org.json.JSONArray(items.map { it.json() }).toString()
+                targetContext.getSharedPreferences("imports", Context.MODE_PRIVATE).edit()
+                    .putStringSet("keys", setOf("test")).putString("test.name", title)
+                    .putString("test.found", data).putString("test.source", data)
+                    .putInt("test.total", items.size).putInt("test.count", tracks.size).commit()
+                activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                targetContext.bindService(Intent(targetContext, Playback::class.java), connection, Context.BIND_AUTO_CREATE)
+                check(latch.await(8, TimeUnit.SECONDS))
+                click(Core.tr("library"))
+                click(title)
+                Thread.sleep(2600)
+                capture("imported")
+                runOnMainSync {
+                    player.play(tracks, 0)
+                    if (player.loading || player.playing) player.toggle()
+                }
+                Thread.sleep(2200)
+                click(tracks.first().title)
+                Thread.sleep(1400)
+                var stable = false
+                runOnMainSync {
+                    fun cover() = views(activity.window.decorView).filterIsInstance<android.widget.ImageView>()
+                        .maxBy { it.width }
+                    val first = cover()
+                    val image = first.drawable
+                    repeat(3) { i ->
+                        player.toggle()
+                        check(cover() === first)
+                        player.seek(player.duration / (2 + i))
+                        if (player.playing || player.loading) player.toggle()
+                        check(cover() === first && first.drawable === image)
+                    }
+                    stable = image != null && first.width > 300 && player.duration > 0
+                }
+                result.putString("stableArtwork", stable.toString())
+                check(stable)
+                targetContext.unbindService(connection)
                 finish(Activity.RESULT_OK, result)
                 return
             }

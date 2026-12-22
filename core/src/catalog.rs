@@ -294,7 +294,9 @@ pub fn sections(page: Value) -> Value {
             items(&context["serviceTrackingParams"])
                 .iter()
                 .flat_map(|g| items(&g["params"]))
-                .any(|p| p["key"] == "logged_in" && p["value"] == "1")
+                .any(|p| {
+                    p["key"] == "logged_in" && matches!(p["value"].as_str(), Some("1" | "true"))
+                })
         });
     let suggestions: Vec<_> = items(root)
         .iter()

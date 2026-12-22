@@ -34,6 +34,18 @@ class Connections(private val host: Activity, private val openPlaylist: (String,
         }
     }
 
+    fun accountHome(): CatalogPage {
+        val token = requireNotNull(session)
+        val page = sync.accountHome()
+        check(session == token)
+        return page
+    }
+
+    fun playlist(id: String): List<Song> {
+        val token = requireNotNull(session)
+        return sync.youtubeTracks(Playlist(id, "")).also { check(session == token) }
+    }
+
     fun destroy() {
         dialog?.dismiss()
         accounts.cancel()

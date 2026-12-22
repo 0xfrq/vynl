@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class Imports(private val host: Activity, private val play: (List<Song>, Int) -> Unit,
+              private val showPlaylist: (PlaylistPage) -> Unit,
               private val changed: () -> Unit) {
     private val store = host.getSharedPreferences("imports", Context.MODE_PRIVATE)
     private val pool = Executors.newFixedThreadPool(2)
@@ -229,23 +230,17 @@ class Imports(private val host: Activity, private val play: (List<Song>, Int) ->
         val title = store.getString("$key.name", "").orEmpty()
         val original = ImportList(title, Song.list(store.getString("$key.source", "[]")!!))
         val items = found(key).toMutableList()
-        val playable = items.filterNot(::missing)
-        val label = "$title · ${playable.size}/${items.size}"
-        val builder = AlertDialog.Builder(host).setTitle(label)
-            .setItems(items.map {
-                if (missing(it)) tr("import-find") + " · " + it.title + "\n" + it.artist
-                else it.title + "\n" + it.artist
-            }.toTypedArray()) { _, i ->
-                if (!missing(items[i])) play(playable, items.take(i).count { !missing(it) })
-                else choose(original.tracks[i]) { selected ->
+        dialog?.dismiss()
+        showPlaylist(PlaylistPage(title, tr("spotify") + " · " + tr("library-local"), "", items,
+            find = { i ->
+                choose(original.tracks[i]) { selected ->
                     items[i] = selected
                     persist(key, original, items)
-                    changed()
                     open(key)
                 }
-            }
-            .setPositiveButton(tr("play-all")) { _, _ -> play(playable, 0) }
-            .setNegativeButton(tr("remove")) { _, _ ->
+            },
+            retry = { match(original, key, items) },
+            remove = {
                 show(AlertDialog.Builder(host).setTitle(title).setMessage(tr("import-delete"))
                     .setPositiveButton(tr("remove")) { _, _ ->
                         val edit = store.edit().putStringSet("keys", keys().toSet() - key)
@@ -253,11 +248,8 @@ class Imports(private val host: Activity, private val play: (List<Song>, Int) ->
                         edit.apply()
                         changed()
                     }.setNegativeButton(tr("cancel"), null))
-            }
-        if (playable.size < items.size) builder.setNeutralButton(tr("retry")) { _, _ -> match(original, key, items) }
-        show(builder)
+            }))
     }
-
     private fun choose(item: Song, picked: (Song) -> Unit) {
         val ticket = ++generation
         show(AlertDialog.Builder(host).setMessage(tr("loading")).setCancelable(false)

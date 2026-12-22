@@ -34,7 +34,8 @@ data class CatalogPage(
     val chips: List<Chip> = emptyList(),
     val continuation: String = "",
     val signed: Boolean = false,
-    val suggestions: List<String> = emptyList()
+    val suggestions: List<String> = emptyList(),
+    val library: Boolean = false
 ) {
     fun albumArt(cover: String): CatalogPage {
         if (cover.isEmpty()) return this

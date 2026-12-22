@@ -59,6 +59,40 @@ object Matching {
 }
 
 class PlaylistSync(private val accounts: Accounts) {
+    private fun JSONObject.cover(): String {
+        val thumbnails = optJSONObject("thumbnails") ?: return ""
+        return listOf("maxres", "standard", "high", "medium", "default")
+            .firstNotNullOfOrNull { thumbnails.optJSONObject(it)?.optString("url") }.orEmpty()
+    }
+
+    // Use the linked channel's own library when Music does not accept an Android grant.
+    // Never substitute public songs for private playlists or likes.
+    fun accountHome(): CatalogPage {
+        val owner = accounts.googleName
+        val lists = runCatching {
+            googlePages("playlists?part=snippet&mine=true").map { item ->
+                val meta = item.getJSONObject("snippet")
+                Card(meta.getString("title"), owner, meta.cover(), "owned-" + item.getString("id"), null)
+            }
+        }
+        val likes = runCatching {
+            val recent = accounts.google("videos?part=snippet&myRating=like&maxResults=50")
+            recent.getJSONArray("items").rows().mapNotNull { video ->
+                val meta = video.getJSONObject("snippet")
+                if (meta.optString("categoryId") != "10") return@mapNotNull null
+                Card.song(Song(video.getString("id"), meta.getString("title"),
+                    meta.optString("channelTitle").removeSuffix(" - Topic"), meta.cover()))
+            }
+        }
+        if (lists.isFailure && likes.isFailure) throw requireNotNull(lists.exceptionOrNull())
+        val tracks = likes.getOrNull().orEmpty()
+        val playlists = lists.getOrNull().orEmpty()
+        val shelves = mutableListOf<Shelf>()
+        if (tracks.isNotEmpty()) shelves.add(Shelf(Core.tr("favorites"), tracks, true, 4))
+        if (playlists.isNotEmpty()) shelves.add(Shelf(Core.tr("your-playlists"), playlists, true))
+        android.util.Log.i("VynlCatalog", "Library playlists=${playlists.size}, music likes=${tracks.size}")
+        return CatalogPage(shelves, library = true)
+    }
     private fun googlePages(path: String): List<JSONObject> {
         val rows = mutableListOf<JSONObject>()
         val seen = mutableSetOf<String>()

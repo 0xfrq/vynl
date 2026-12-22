@@ -26,9 +26,11 @@ On Android, swipe the cover sideways to change songs or down to collapse the pla
 
 Home shows YouTube Music’s shelves and mood filters in the order the service returns them. Tap a playlist, album or artist for its tracks, or **Load more** for the next page. Search suggests queries as you type and supports songs, albums, artists, playlists, community playlists and videos. You can also share a YouTube Music link to Vynl.
 
-The account name appears on Home when YouTube Music confirms a signed-in feed. **Guest recommendations** means the feed is public. On a guest feed, Vynl can request a separate radio shelf based on the most recent online song in your local history. The recommendations come from YouTube Music. Local plays and likes do not update your Google account history or likes.
+When YouTube Music accepts the Android session, Home shows its signed-in shelves. Otherwise **Your music** uses playlists from the connected channel, recent likes in the Music category and song radio. **Discover music** shows public recommendations. **YouTube Music Home** opens the official personalized feed using the account signed in there. Local plays and likes do not update your Google account history or likes.
 
-Use **Sign in with Google** on Home after setting up the Android OAuth client below. Open **Your Library → YouTube Music playlists** for owned playlists and liked videos. **Saved in YouTube Music** requests the signed-in music library. YouTube Music’s catalog endpoints are unofficial and may return a guest feed even when the YouTube Data API allows playlist access. Account access tokens stay in memory. Vynl requests artwork up to 1080 pixels for the current and upcoming tracks when data saver is off. Actual resolution depends on the source.
+Use **Sign in with Google** on Home after setting up the Android OAuth client below. Open **Your Library → YouTube Music playlists** for owned playlists and liked videos. **Saved in YouTube Music** opens the official library. YouTube Music’s catalog endpoints are unofficial and can reject a sign-in even when the YouTube Data API allows playlist access. Account access tokens stay in memory. Vynl requests artwork up to 1080 pixels for the current and upcoming tracks when data saver is off. Actual resolution depends on the source.
+
+YouTube and imported playlists use the same full-screen player controls. Use the magnifying glass to find a song by title or artist, then tap a result to play from its original position. The shuffle button applies to the next selection. Imported playlists also include tools for finding missing songs and removing the local copy.
 
 ## Import from Spotify on Android
 
