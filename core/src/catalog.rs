@@ -232,6 +232,23 @@ pub fn sections(page: Value) -> Value {
         if section.get("musicCardShelfRenderer").is_some()
             && let Some(lead) = entry(shelf)
         {
+            // The songs under an artist's top result may only list a type and duration.
+            if lead["browseId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("UC"))
+            {
+                for (item, row) in list.iter_mut().zip(items(&shelf["contents"])) {
+                    let meta = &row["musicResponsiveListItemRenderer"]["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]
+                        ["text"]["runs"];
+                    if item["id"].is_string()
+                        && items(meta).len() == 3
+                        && meta[2]["text"].as_str().is_some_and(|s| s.contains(':'))
+                        && meta[0]["navigationEndpoint"].is_null()
+                    {
+                        item["artist"] = lead["title"].clone();
+                    }
+                }
+            }
             list.insert(0, lead);
             title.clear();
         }

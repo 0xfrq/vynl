@@ -19,12 +19,14 @@ class Timing : Instrumentation() {
     private var panels = false
     private var importPreview = false
     private var artwork = false
+    private var catalog = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         query = arguments?.getString("query") ?: query
         panels = arguments?.getString("mode") == "panels"
         importPreview = arguments?.getString("mode") == "import"
         artwork = arguments?.getString("mode") == "art"
+        catalog = arguments?.getString("mode") == "catalog"
         start()
     }
     private lateinit var player: Playback
@@ -69,6 +71,44 @@ class Timing : Instrumentation() {
         }
         try {
             check(targetContext.packageName == "app.vynl.benchmark")
+            if (catalog) {
+                val home = Music.catalog("home:")
+                result.putInt("chips", home.chips.size)
+                result.putInt("shelves", home.shelves.size)
+                check(home.shelves.isNotEmpty() && !home.signed)
+                if (home.continuation.isNotEmpty()) {
+                    val more = Music.catalog("more:" + home.continuation)
+                    result.putInt("more", more.shelves.size)
+                }
+                home.chips.firstOrNull()?.let {
+                    result.putInt("filtered", Music.catalog("home:" + it.params).shelves.size)
+                }
+                for (filter in listOf("all", "songs", "albums", "artists", "playlists", "community", "videos")) {
+                    val items = Music.catalog("lookup:$filter:$query").shelves.flatMap { it.entries }
+                    result.putInt(filter, items.size)
+                    if (filter in listOf("albums", "artists", "playlists") && items.isNotEmpty()) {
+                        val list = Music.catalog("collection:" + items.first().target)
+                        result.putInt(filter + "Tracks", list.shelves.sumOf { it.songs.size })
+                    }
+                }
+                result.putInt("suggestions", Music.catalog("suggest:" + query.take(4)).suggestions.size)
+                activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Thread.sleep(2500)
+                capture("catalog")
+                click(Core.tr("search"))
+                runOnMainSync {
+                    val input = views(activity.window.decorView).filterIsInstance<android.widget.EditText>().first()
+                    input.setText(query)
+                    input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+                }
+                Thread.sleep(2200)
+                capture("search")
+                click(Core.tr("albums"))
+                Thread.sleep(1800)
+                capture("albums")
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             if (artwork) {
                 val song = Music.browse("search:$query").first { it.art.isNotEmpty() }
                 result.putString("provider", android.net.Uri.parse(song.art).host)

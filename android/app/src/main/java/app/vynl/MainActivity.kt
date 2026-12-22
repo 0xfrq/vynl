@@ -14,15 +14,25 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import app.vynl.Core.tr
 import java.util.Locale
-import kotlin.math.roundToInt
 
 class MainActivity : Activity(), ServiceConnection {
     private val library by lazy { Library(this) }
-    private val connections by lazy { Connections(this, ::select, ::draw) }
+    private val connections by lazy { Connections(this, ::showPlaylist, ::accountsChanged) }
+    private val browser: CatalogBrowser by lazy {
+        CatalogBrowser(this, connections, library, ::select, ::options, ::draw) { service?.playing == true }
+    }
+
+    private fun accountsChanged() {
+        browser.clear()
+        draw()
+    }
+
+    private fun showPlaylist(name: String, songs: List<Song>) {
+        browser.privatePlaylist(name, songs)
+    }
     private val imports by lazy { Imports(this, ::select) { navigate("library") } }
     private val tabs = listOf("home", "search", "library")
     private var tab = "home"
-    private var filter = "all"
     private var query = ""
     private var focused = false
     private var expanded = false
@@ -34,11 +44,7 @@ class MainActivity : Activity(), ServiceConnection {
     private lateinit var page: FrameLayout
     private lateinit var bottom: LinearLayout
     private var search: EditText? = null
-    private var currentView: String? = null
     private val widthDp get() = resources.configuration.screenWidthDp.coerceIn(280, 720)
-    private val results = mutableMapOf<String, List<Song>>()
-    private val progress = mutableSetOf<String>()
-    private val errors = mutableSetOf<String>()
     private var timeView: TextView? = null
     private var bar: SeekBar? = null
     private var stripe: ProgressBar? = null
@@ -66,7 +72,6 @@ class MainActivity : Activity(), ServiceConnection {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         tab = state?.getString("tab") ?: "home"
-        filter = state?.getString("filter") ?: "all"
         query = state?.getString("query") ?: ""
         expanded = state?.getBoolean("expanded") ?: false
         panelKey = state?.getString("panel") ?: ""
@@ -88,6 +93,7 @@ class MainActivity : Activity(), ServiceConnection {
         setContentView(canvas)
         draw()
         bound = bindService(Intent(this, Playback::class.java), this, BIND_AUTO_CREATE)
+        connections.restore()
         if (state == null) sharedPlaylist(intent)
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
@@ -102,13 +108,19 @@ class MainActivity : Activity(), ServiceConnection {
     private fun sharedPlaylist(intent: Intent) {
         if (intent.action != Intent.ACTION_SEND || intent.type != "text/plain") return
         val value = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.take(4096)?.toString() ?: return
+        val youtube = value.split(Regex("\\s+")).firstOrNull { youtubeLink(it) != null }
+        if (youtube != null) {
+            query = youtube
+            browser.newQuery(query)
+            navigate("search")
+            return
+        }
         navigate("library")
         imports.prompt(value)
     }
 
     override fun onSaveInstanceState(state: Bundle) {
         state.putString("tab",tab)
-        state.putString("filter",filter)
         state.putString("query",query)
         state.putBoolean("expanded",expanded)
         state.putString("panel",panelKey)
@@ -139,6 +151,7 @@ class MainActivity : Activity(), ServiceConnection {
         draw()
     }
     override fun onDestroy() {
+        browser.destroy()
         imports.destroy()
         connections.destroy()
         if (bound) unbindService(this)
@@ -153,7 +166,8 @@ class MainActivity : Activity(), ServiceConnection {
         when {
             expanded && panelKey.isNotEmpty() -> { panelKey = ""; updatePlayer() }
             expanded -> { expanded = false; draw() }
-            tab != "home" || filter != "all" -> navigate("home")
+            browser.back() -> Unit
+            tab != "home" -> navigate("home")
             else -> moveTaskToBack(true)
         }
     }
@@ -161,7 +175,7 @@ class MainActivity : Activity(), ServiceConnection {
     private fun navigate(key: String) {
         hideKeyboard()
         tab = key
-        filter = "all"
+        browser.reset()
         expanded = false
         panelKey = ""
         focused = key == "search"
@@ -173,10 +187,15 @@ class MainActivity : Activity(), ServiceConnection {
         page.removeAllViews()
         playerState = ""
         panel = null
-        currentView = null
+        browser.detach()
         search = null
         if (!expanded) {
-            when (tab) {
+            val detail = browser.detail
+            if (detail != null) {
+                val body = column()
+                page.addView(scroll(body))
+                browser.collection(body, detail)
+            } else when (tab) {
                 "home" -> home()
                 "search" -> searchPage()
                 else -> libraryPage()
@@ -259,7 +278,9 @@ class MainActivity : Activity(), ServiceConnection {
         inset(12,6)
         put(column().apply {
             gravity = Gravity.CENTER
-            put(label(connections.name.take(1).ifEmpty { "V" },17,DARK,true).apply {
+            if (connections.avatar.isNotBlank()) {
+                put(art(Song("", connections.name, "", connections.avatar), 32), 36, 36)
+            } else put(label(connections.name.take(1).ifEmpty { "V" },17,DARK,true).apply {
                 gravity = Gravity.CENTER
                 surface(GREEN, 32)
             },36,36)
@@ -273,101 +294,8 @@ class MainActivity : Activity(), ServiceConnection {
     private fun home() {
         val body = column()
         page.addView(scroll(body))
-        val chips = row().apply { inset(12, 5) }
-        listOf("all","favorites","history").forEach { key ->
-            val selected = filter == key
-            val chip = label(tr(key),14,if (selected) DARK else WHITE).apply {
-                inset(14, 8)
-                surface(if (selected) GREEN else SURFACE, 24)
-            }
-            chips.put(row().apply {
-                put(chip,WRAP,WRAP,margin=3)
-                minimumHeight = dp(48)
-                minimumWidth = dp(52)
-                isSelected = selected
-                tap { filter = key; draw() }
-            }, WRAP)
-        }
-        body.put(header(tr("app-name")))
-        body.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
-        if (filter != "all") {
-            collection(body, filter)
-            return
-        }
-        val history = library.songs("history")
-        val songs = results["home:"].orEmpty()
-        val grid = (history + library.songs("favorites") + songs).distinctBy { it.id }.take(8)
-        val columns = if (widthDp >= 560) 3 else 2
-        grid.chunked(columns).forEach { chunk ->
-            val pair = row().apply { inset(12) }
-            chunk.forEach { song ->
-                val item = row().apply {
-                    surface(SURFACE, 5)
-                    put(art(song, 0), 54, 54)
-                    put(label(song.title, 13, WHITE, true, 2).apply { inset(8) }, 0, WRAP, 1f)
-                    tap { select(grid, grid.indexOf(song)) }
-                }
-                pair.put(item,0,WRAP,1f,4)
-            }
-            repeat(columns - chunk.size) { pair.put(Space(this),0,0,1f,4) }
-            body.put(pair)
-        }
-        if (history.isNotEmpty()) shelf(body, "history", history.take(10))
-        remote(body,"home:") { list ->
-            val remaining = list.filterNot { it in grid }.ifEmpty { list }
-            shelf(body,"discover",remaining.take(10))
-            body.put(heading(tr("quick")))
-            rows(body, remaining.drop(10).ifEmpty { list }.take(20))
-        }
-    }
-
-    private fun shelf(body: LinearLayout, key: String, songs: List<Song>) {
-        body.put(heading(tr(key)))
-        val strip = row().apply { inset(10) }
-        val size = (widthDp * 0.405).roundToInt().coerceIn(116,185)
-        songs.forEachIndexed { index, song ->
-            strip.put(column().apply {
-                put(art(song),size,size)
-                put(label(song.title,15,WHITE,true).apply { setPadding(0,dp(8),0,dp(3)) })
-                put(label(song.artist,13,SECONDARY))
-                tap { select(songs,index) }
-            },size,WRAP,margin=6)
-        }
-        body.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) })
-    }
-
-    private fun remote(body: LinearLayout, action: String, render: (List<Song>) -> Unit) {
-        currentView = action
-        results[action]?.let {
-            if (it.isEmpty() && action == "home:") {
-                body.put(info("no-home"))
-                body.put(actionRow("retry") { results.remove(action); draw() })
-                body.put(actionRow("search") { navigate("search") })
-                body.put(actionRow("local") { openFiles() })
-            } else if (it.isEmpty()) body.put(info("empty")) else render(it)
-            return
-        }
-        if (action in errors) {
-            body.put(info("offline"))
-            body.put(actionRow("retry") { errors.remove(action); draw() })
-            return
-        }
-        body.put(info("loading"))
-        if (!progress.add(action)) return
-        Music.io.execute {
-            val answer = runCatching { Music.browse(action) }
-            Music.main.post {
-                progress.remove(action)
-                if (isDestroyed) return@post
-                answer.onSuccess { rows ->
-                    if (action == "home:" || action == "search:$query") results[action] = rows
-                    if (currentView == action && !library.saver && service?.playing != true) {
-                        rows.firstOrNull()?.let { Music.stream(it, false) }
-                    }
-                }.onFailure { errors.add(action) }
-                if (currentView == action && !expanded) draw()
-            }
-        }
+        body.put(header(tr("youtube")))
+        browser.home(body)
     }
 
     private fun searchPage() {
@@ -397,9 +325,8 @@ class MainActivity : Activity(), ServiceConnection {
                 imports.prompt(input)
                 return
             }
-            results.remove("search:$query")
-            query = field.text.toString().trim()
-            errors.remove("search:$query")
+            query = input
+            browser.newQuery(query)
             draw()
         }
         field.setOnEditorActionListener { _, action, event ->
@@ -418,18 +345,25 @@ class MainActivity : Activity(), ServiceConnection {
         if (focused) {
             focused = false
             field.requestFocus()
-            field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, InputMethodManager.SHOW_IMPLICIT) }
+            if (query.isEmpty()) field.post { getSystemService(InputMethodManager::class.java).showSoftInput(field, InputMethodManager.SHOW_IMPLICIT) }
         }
+        val content = column()
+        val suggestions = column()
         val list = column()
-        body.put(scroll(list), MATCH,0,1f)
+        content.put(suggestions)
+        content.put(list)
+        body.put(scroll(content), MATCH,0,1f)
+        browser.suggest(field, suggestions, list, ::submit)
         if (query.isEmpty()) collection(list,"history")
-        else remote(list,"search:$query") { rows(list,it) }
+        else browser.search(list, query)
     }
 
     private fun libraryPage() {
         val body = column()
         page.addView(scroll(body))
         body.put(header(tr("library")))
+        if (connections.session != null) body.put(actionRow("saved-playlists") { browser.savedPlaylists() })
+        body.put(actionRow("open-playlists") { connections.library() })
         imports.render(body)
         body.put(row().apply {
             inset(16, 8)
@@ -441,7 +375,6 @@ class MainActivity : Activity(), ServiceConnection {
             },0,WRAP,1f)
             tap { connections.show() }
         })
-        if (connections.name.isNotEmpty()) body.put(actionRow("open-playlists") { connections.library() })
         body.put(actionRow("local") { openFiles() })
         collection(body,"favorites")
         collection(body,"history")
@@ -691,7 +624,7 @@ class MainActivity : Activity(), ServiceConnection {
             return
         }
         if (requestCode == GOOGLE_REQUEST) {
-            if (resultCode == RESULT_OK) connections.result(data)
+            connections.result(if (resultCode == RESULT_OK) data else null)
             return
         }
         if (requestCode != 100 || resultCode != RESULT_OK || data == null) return

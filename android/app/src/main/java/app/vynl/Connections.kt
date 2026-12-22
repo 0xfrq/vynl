@@ -11,7 +11,7 @@ import app.vynl.Core.tr
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
-class Connections(private val host: Activity, private val play: (List<Song>, Int) -> Unit,
+class Connections(private val host: Activity, private val openPlaylist: (String, List<Song>) -> Unit,
                   private val refresh: () -> Unit) {
     private val accounts = Accounts(host)
     private val sync = PlaylistSync(accounts)
@@ -20,6 +20,19 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
     private var generation = 0
     private var dialog: AlertDialog? = null
     val name get() = accounts.googleName
+    val avatar get() = accounts.avatar
+    val session get() = accounts.session
+
+    fun connect() = google { }
+    fun restore() {
+        val savedId = accounts.store.getString("googleId", null) ?: return
+        accounts.authorize({}, interactive = false) {
+            worker.execute {
+                val restored = runCatching { accounts.identifyGoogle(savedId) }
+                Music.main.post { if (!host.isDestroyed && restored.isSuccess) refresh() }
+            }
+        }
+    }
 
     fun destroy() {
         dialog?.dismiss()
@@ -104,7 +117,9 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
         }
     }
 
-    fun result(intent: Intent?) = accounts.googleResult(intent, ::show)
+    fun result(intent: Intent?) {
+        if (intent == null) message(tr("google-canceled")) else accounts.googleResult(intent, ::show)
+    }
 
     private fun row(title: String, detail: String, action: () -> Unit) = with(host) {
         column().apply {
@@ -226,9 +241,7 @@ class Connections(private val host: Activity, private val play: (List<Song>, Int
                 pick(tr("youtube"), listOf(Playlist("LL", tr("favorites"))) + lists) { list ->
                     runJob({ sync.youtubeTracks(list) }) { tracks ->
                         if (tracks.isEmpty()) message(tr("empty-playlist"))
-                        else showDialog(AlertDialog.Builder(host).setTitle(list.name)
-                            .setItems(tracks.map { it.title + "\n" + it.artist }.toTypedArray()) { _, i -> play(tracks, i) }
-                            .setPositiveButton(tr("play-all")) { _, _ -> play(tracks, 0) })
+                        else openPlaylist(list.name, tracks)
                     }
                 }
             }

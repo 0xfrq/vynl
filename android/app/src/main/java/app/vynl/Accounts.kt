@@ -89,12 +89,16 @@ class Accounts(private val activity: Activity) {
     val store = activity.getSharedPreferences("accounts", Context.MODE_PRIVATE)
     val clientId get() = store.getString("client", "").orEmpty()
     val googleName get() = store.getString("googleName", "").orEmpty()
+    val avatar get() = store.getString("avatar", "").orEmpty()
+    val session get() = googleToken.takeIf { verified && it.isNotBlank() && System.currentTimeMillis() < googleExpiry }
     val spotifyName get() = store.getString("spotifyName", "").orEmpty()
     val spotifyPending get() = spotifyName.isEmpty() && store.contains("refresh") && clientId.isNotEmpty()
     val dashboard get() = if (clientId.matches(Regex("[a-zA-Z0-9]{32}")))
         "$SPOTIFY_DASHBOARD/$clientId" else SPOTIFY_DASHBOARD
     val linkKey get() = "pairs/" + store.getString("googleId", "") + "/" + store.getString("spotifyId", "")
-    private var googleToken = ""
+    @Volatile private var googleToken = ""
+    @Volatile private var verified = false
+    private var authorization = 0
     private var googleExpiry = 0L
     private var spotifyToken = ""
     private var spotifyExpiry = 0L
@@ -102,7 +106,8 @@ class Accounts(private val activity: Activity) {
     private var googleFailed: (() -> Unit)? = null
     @Volatile private var callback: ServerSocket? = null
 
-    fun authorize(onError: () -> Unit, done: () -> Unit) {
+    fun authorize(onError: () -> Unit, interactive: Boolean = true, done: () -> Unit) {
+        val ticket = ++authorization
         if (googleToken.isNotEmpty() && System.currentTimeMillis() < googleExpiry) return done()
         resumeGoogle = done
         googleFailed = onError
@@ -111,16 +116,19 @@ class Accounts(private val activity: Activity) {
         ).build()
         Identity.getAuthorizationClient(activity).authorize(request)
             .addOnSuccessListener(activity) { result ->
+                if (ticket != authorization) return@addOnSuccessListener
                 runCatching {
                     if (result.hasResolution()) {
+                        if (!interactive) { resumeGoogle = null; googleFailed = null; return@runCatching }
                         activity.startIntentSenderForResult(requireNotNull(result.pendingIntent).intentSender,
                             GOOGLE_REQUEST, null, 0, 0, 0)
                     } else accept(requireNotNull(result.accessToken))
                 }.onFailure { onError() }
-            }.addOnFailureListener(activity) { onError() }
+            }.addOnFailureListener(activity) { if (ticket == authorization) onError() }
     }
 
     private fun accept(token: String) {
+        verified = false
         googleToken = token
         googleExpiry = System.currentTimeMillis() + 3000000
         resumeGoogle?.invoke()
@@ -146,10 +154,22 @@ class Accounts(private val activity: Activity) {
         }
     }
 
-    fun identifyGoogle() {
+    fun identifyGoogle(expectedId: String? = null) {
+        val token = googleToken
         val user = google("channels?part=id,snippet&mine=true").getJSONArray("items").getJSONObject(0)
-        store.edit().putString("googleId", user.getString("id"))
-            .putString("googleName", user.getJSONObject("snippet").getString("title")).apply()
+        val profile = user.getJSONObject("snippet")
+        val icon = profile.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url").orEmpty()
+        synchronized(this) {
+            check(token.isNotBlank() && token == googleToken)
+            val id = user.getString("id")
+            if (expectedId != null && id != expectedId) {
+                googleToken = ""
+                error("Account changed")
+            }
+            store.edit().putString("googleId", id).putString("avatar", icon)
+                .putString("googleName", profile.getString("title")).apply()
+            verified = true
+        }
     }
 
     private fun key(): SecretKey {
@@ -242,10 +262,14 @@ class Accounts(private val activity: Activity) {
 
     fun cancel() { callback?.close() }
 
-    fun disconnect(google: Boolean) {
+    @Synchronized fun disconnect(google: Boolean) {
         if (google) {
+            authorization++
+            verified = false
+            resumeGoogle = null
+            googleFailed = null
             googleToken = ""
-            store.edit().remove("googleId").remove("googleName").apply()
+            store.edit().remove("googleId").remove("googleName").remove("avatar").apply()
         } else {
             spotifyToken = ""
             store.edit().remove("spotifyId").remove("spotifyName").remove("refresh").apply()

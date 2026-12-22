@@ -66,11 +66,17 @@ object Music {
     val io = Executors.newFixedThreadPool(2)
     val main = Handler(Looper.getMainLooper())
 
-    fun fetch(url: String, request: JSONObject? = null, limit: Int = 4_000_000, agent: String? = null): ByteArray {
+    fun fetch(url: String, request: JSONObject? = null, limit: Int = 4_000_000, agent: String? = null,
+              account: String? = null): ByteArray {
         val http = URL(url).openConnection() as HttpsURLConnection
         try {
             http.connectTimeout = 6500
             http.readTimeout = 10000
+            if (account != null) {
+                check(request != null && url in catalogUrls)
+                http.instanceFollowRedirects = false
+                http.setRequestProperty("Authorization", "Bearer $account")
+            }
             if (agent != null) http.setRequestProperty("User-Agent", agent)
             if (url == "https://music.youtube.com/") {
                 val headers = JSONObject(Core.run("request", "home:", "{}")).getJSONObject("headers")
@@ -122,20 +128,39 @@ object Music {
         return String(fetch(req.getString("url"), req))
     }
 
+    private val catalogUrls = setOf("browse", "search", "music/get_search_suggestions", "next")
+        .map { "https://music.youtube.com/youtubei/v1/$it?prettyPrint=false" }.toSet()
+
+    fun catalog(action: String, account: String? = null): CatalogPage {
+        val request = JSONObject(Core.run("request", action, bootstrap()))
+        val url = request.getString("url")
+        check(url in catalogUrls)
+        fun read(token: String?): CatalogPage {
+            val bytes = fetch(url, request, limit = 8_000_000, account = token)
+            return CatalogPage.parse(JSONObject(Core.run("sections", "", String(bytes))), token != null)
+        }
+        if (account != null) {
+            try {
+                val response = read(account)
+                if (response.shelves.isNotEmpty() || response.suggestions.isNotEmpty() || response.signed) return response
+            } catch (error: HttpFailure) {
+                if (error.status !in listOf(400, 401, 403)) throw error
+            }
+        }
+        return read(null)
+    }
+
     fun browse(action: String): List<Song> {
         val link = Uri.parse(action.removePrefix("search:"))
         if (action.startsWith("search:") && link.scheme == "https" &&
-            link.host in setOf("youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be")) {
+            link.host in setOf("youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com", "youtu.be")) {
             val id = if (link.host == "youtu.be") link.lastPathSegment else link.getQueryParameter("v")
             if (id != null && id.matches(Regex("[a-zA-Z0-9_-]{11}"))) {
                 val info = JSONObject(playerResponse(id)).getJSONObject("videoDetails")
                 return listOf(Song(id, info.getString("title"), info.optString("author"), "https://i.ytimg.com/vi/$id/hqdefault.jpg"))
             }
         }
-        val songs = Song.list(Core.run("catalog", "", response(action)))
-        // Some guest feeds contain only albums and playlists.
-        if (songs.isEmpty() && action == "home:") return browse("search:Top hits")
-        return songs
+        return Song.list(Core.run("catalog", "", response(action)))
     }
 
     fun playerResponse(id: String) = response("play:" + id)

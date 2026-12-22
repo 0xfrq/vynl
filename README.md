@@ -22,6 +22,14 @@ Audio playback uses guest access. Some songs and networks require sign-in, and t
 
 On Android, swipe the cover sideways to change songs or down to collapse the player. In Queue, drag the handles to reorder upcoming songs or tap a handle for move controls. Tap a timed lyric to seek. After you scroll the lyrics manually, automatic scrolling resumes after a short pause. Data saver disables automatic lookahead.
 
+## YouTube Music on Android
+
+Home shows YouTube Music’s shelves and mood filters in the order the service returns them. Tap a playlist, album or artist for its tracks, or **Load more** for the next page. Search suggests queries as you type and supports songs, albums, artists, playlists, community playlists and videos. You can also share a YouTube Music link to Vynl.
+
+The account name appears on Home when YouTube Music confirms a signed-in feed. **Guest recommendations** means the feed is public. On a guest feed, Vynl can request a separate radio shelf based on the most recent online song in your local history. The recommendations come from YouTube Music. Local plays and likes do not update your Google account history or likes.
+
+Use **Sign in with Google** on Home after setting up the Android OAuth client below. Open **Your Library → YouTube Music playlists** for owned playlists and liked videos. **Saved in YouTube Music** requests the signed-in music library. YouTube Music’s catalog endpoints are unofficial and may return a guest feed even when the YouTube Data API allows playlist access. Account access tokens stay in memory. Vynl requests artwork up to 1080 pixels for the current and upcoming tracks when data saver is off. Actual resolution depends on the source.
+
 ## Import from Spotify on Android
 
 Open **Your Library → Import from Spotify** or share a playlist link from Spotify to Vynl. A public link uses the track list available in Spotify’s embedded preview, which can omit songs. For private playlists or a more complete list, choose **File** and select `Playlist1.json` or a ZIP from your [Spotify account data](https://support.spotify.com/us/article/understanding-your-data/). Choose a playlist and review the preview.
@@ -39,13 +47,15 @@ Open **Your Library → Accounts and sync → Set up accounts**. Both integratio
 
 API permissions, quotas and playlist ownership can limit access. After a partial failure, run another review to check which additions remain. Disconnecting in Vynl clears local access. To revoke permissions, use each provider’s account settings.
 
-Search and playback requests go to YouTube. On Android, opening lyrics sends the song title and artist to LRCLIB. Local file names stay on the device.
+Search suggestions, search, radio and playback requests go to YouTube. On Android, opening lyrics sends the song title and artist to LRCLIB. Local file names stay on the device.
 
 ## Check a change
 
 The [device workflow](https://github.com/0xfrq/vynl/actions/workflows/smoke.yml) tests Android at two screen widths. It uses a generated local audio file to check playback after pressing Home and locking the screen, media buttons and automatic track advance. Live guest availability is reported separately. Screenshots and results are in the `emulator-check` artifact.
 
 For Android unit tests run `gradle -p android :app:testDebugUnitTest`. To measure playback on a test device, build the native libraries, then run `gradle -p android -Pbenchmark :app:assembleDebug :app:assembleDebugAndroidTest`. Install both debug APKs and run `adb shell am instrument -w app.vynl.benchmark.test/app.vynl.Timing`. This plays three live tracks in a separate app and measures the time from the play or skip request to the first advancing position. A value of -1 means playback failed to start. Pass `-e mode panels` before the runner name to exercise the player, queue, and lyrics separately.
+
+Other benchmark modes include `-e mode catalog` for live Home, category, search and collection checks, `-e mode art` for image resolution and load times, and `-e mode import` to match three tracks from a public Spotify preview without saving the playlist.
 
 Run the [Android 11 install check](https://github.com/0xfrq/vynl/actions/workflows/install.yml) with a successful build's run ID to install the universal and ARM32 release APKs on a 32-bit emulator with ARM translation.
 
