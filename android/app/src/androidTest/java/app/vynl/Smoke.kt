@@ -131,7 +131,9 @@ class Smoke : Instrumentation() {
             capture("home")
             // Public catalog availability varies by runner. Keep the offline checks deterministic.
             val candidates = runCatching { Music.browse("search:jazz").take(3) }.getOrDefault(emptyList())
+            var serviceRejected = false
             val remote = candidates.firstOrNull { song ->
+                if (serviceRejected) return@firstOrNull false
                 // Never put stream URLs, visitor data or the server's message in CI logs.
                 runCatching {
                     val body = Music.playerResponse(song.id)
@@ -140,7 +142,10 @@ class Smoke : Instrumentation() {
                     result.putString("catalogStatus",safe)
                     Core.run("stream","auto",body) != "null"
                 }.getOrElse {
-                    result.putString("catalogStatus",it.javaClass.simpleName)
+                    if (it is HttpFailure) {
+                        result.putString("catalogStatus", "HTTP " + it.status)
+                        serviceRejected = true
+                    } else result.putString("catalogStatus",it.javaClass.simpleName)
                     false
                 }
             }

@@ -60,6 +60,8 @@ class Library(context: Context) {
     }
 }
 
+class HttpFailure(val status: Int) : IOException()
+
 object Music {
     private var config: String? = null
     private var expires = 0L
@@ -85,7 +87,7 @@ object Music {
                 for (key in headers.keys()) http.setRequestProperty(key, headers.getString(key))
                 http.outputStream.use { it.write(request.getJSONObject("body").toString().toByteArray()) }
             }
-            if (http.responseCode !in 200..299) throw IOException()
+            if (http.responseCode !in 200..299) throw HttpFailure(http.responseCode)
             return http.inputStream.use { input ->
                 val bytes = ByteArrayOutputStream()
                 val block = ByteArray(16384)

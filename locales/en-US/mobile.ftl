@@ -19,6 +19,7 @@ offline = Couldn’t load music. Check your connection.
 loading = Loading music…
 retry = Try again
 unavailable = This song isn’t available for guest playback.
+rate-limited = Too many playback requests. Try again later.
 error = Couldn’t play this song.
 play = Play
 pause = Pause

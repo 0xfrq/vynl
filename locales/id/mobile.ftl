@@ -19,6 +19,7 @@ offline = Musik gagal dimuat. Periksa koneksi internet.
 loading = Memuat musik…
 retry = Coba lagi
 unavailable = Lagu ini tidak tersedia dalam mode tamu.
+rate-limited = Terlalu banyak permintaan pemutaran. Coba lagi nanti.
 error = Lagu gagal diputar.
 play = Putar
 pause = Jeda

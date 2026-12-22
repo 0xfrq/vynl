@@ -121,7 +121,13 @@ class Playback : Service() {
             handler.post {
                 if (ticket != generation) return@post
                 val stream = answer.getOrNull()
-                if (stream == null) fail(if (answer.isFailure) "offline" else "unavailable")
+                val error = answer.exceptionOrNull()
+                if (stream == null) fail(when {
+                    error == null -> "unavailable"
+                    error is HttpFailure && error.status == 429 -> "rate-limited"
+                    error is HttpFailure && error.status in 400..499 -> "unavailable"
+                    else -> "offline"
+                })
                 else prepare(track, stream.getString("url"), stream.getString("ua"))
             }
         }
