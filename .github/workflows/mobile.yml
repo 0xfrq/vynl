@@ -47,3 +47,16 @@ jobs:
           gradle-version: '8.11.1'
       - name: Assemble APK
         run: gradle -p android :app:assembleRelease --console=plain --no-daemon
+      - name: Verify signature, ABI and size
+        run: |
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          unzip -l "$apk" | grep 'lib/arm64-v8a/libvynl.so'
+          cp "$apk" vynl-arm64.apk
+          sha256sum vynl-arm64.apk > vynl-arm64.apk.sha256
+          echo "APK size $(stat -c%s "$apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vynl-arm64
+          path: vynl-arm64.apk*
+          if-no-files-found: error
