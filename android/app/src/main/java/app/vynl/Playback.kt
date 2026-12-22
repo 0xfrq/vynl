@@ -152,6 +152,7 @@ class Playback : Service() {
         }
         transition.acquire(30_000L)
         if (prepared == null) current?.load()
+        Covers.prepare(this, track, library.saver)
         if (ready) resume() else sync()
         old?.release()
     }
@@ -299,6 +300,7 @@ class Playback : Service() {
         if (candidate == null || !playing || queue.size < 2 || (!candidate.local && library.saver)) return
         next = Slot(candidate, library.saver)
         next?.load()
+        Covers.prepare(this, candidate, library.saver)
     }
 
     fun queueChanged() {

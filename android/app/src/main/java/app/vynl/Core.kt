@@ -1,13 +1,9 @@
 package app.vynl
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.util.LruCache
-import android.widget.ImageView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -197,51 +193,4 @@ fun audioRendition(master: String, saver: Boolean, track: String): String? {
         if (Regex("""https://[a-zA-Z0-9.-]+\.googlevideo\.com/\S+""").matches(uri)) return uri
     }
     return null
-}
-
-object Covers {
-    private val pool = Executors.newFixedThreadPool(3)
-    private val cache = object : LruCache<String, Bitmap>(9 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
-    }
-    private val pending = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
-
-    fun show(view: ImageView, song: Song, large: Boolean = false, ready: (Bitmap) -> Unit = {}) {
-        val url = if (large && song.art.startsWith("https://lh3.googleusercontent.com/")) {
-            song.art.replace(Regex("""=w\d+-h\d+"""), "=w640-h640")
-        } else song.art
-        view.tag = url
-        if (!url.startsWith("https://")) return
-        if (large) cache.get(song.art)?.let {
-            view.setImageBitmap(it)
-            ready(it)
-        }
-        val render: (Bitmap?) -> Unit = { image ->
-            if (image != null && view.tag == url) {
-                view.setImageBitmap(image)
-                ready(image)
-            }
-        }
-        cache.get(url)?.let { render(it); return }
-        pending[url]?.let { it.add(render); return }
-        pending[url] = mutableListOf(render)
-        pool.execute {
-            val image = runCatching {
-                val data = Music.fetch(url, limit = 1_500_000)
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(data, 0, data.size, opts)
-                opts.inJustDecodeBounds = false
-                opts.inPreferredConfig = Bitmap.Config.RGB_565
-                val maxSize = if (large) 800 else 480
-                while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > maxSize) {
-                    opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
-                }
-                BitmapFactory.decodeByteArray(data, 0, data.size, opts)
-            }.getOrNull()
-            Music.main.post {
-                if (image != null) cache.put(url, image)
-                pending.remove(url)?.forEach { it(image ?: cache.get(song.art)) }
-            }
-        }
-    }
 }

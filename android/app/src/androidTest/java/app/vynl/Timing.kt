@@ -18,11 +18,13 @@ class Timing : Instrumentation() {
     private var query = "Coldplay"
     private var panels = false
     private var importPreview = false
+    private var artwork = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         query = arguments?.getString("query") ?: query
         panels = arguments?.getString("mode") == "panels"
         importPreview = arguments?.getString("mode") == "import"
+        artwork = arguments?.getString("mode") == "art"
         start()
     }
     private lateinit var player: Playback
@@ -67,6 +69,25 @@ class Timing : Instrumentation() {
         }
         try {
             check(targetContext.packageName == "app.vynl.benchmark")
+            if (artwork) {
+                val song = Music.browse("search:$query").first { it.art.isNotEmpty() }
+                result.putString("provider", android.net.Uri.parse(song.art).host)
+                repeat(2) { i ->
+                    val loaded = CountDownLatch(1)
+                    val start = SystemClock.elapsedRealtime()
+                    runOnMainSync {
+                        Covers.prepare(targetContext, song, false)
+                        Covers.show(android.widget.ImageView(targetContext), song, true) { bitmap ->
+                            result.putInt("pixels$i", bitmap.width)
+                            result.putLong("coverMs$i", SystemClock.elapsedRealtime() - start)
+                            loaded.countDown()
+                        }
+                    }
+                    check(loaded.await(18, TimeUnit.SECONDS))
+                }
+                finish(Activity.RESULT_OK, result)
+                return
+            }
             if (importPreview) {
                 val preview = SpotifyImport.publicPlaylist("37i9dQZF1DXcBWIGoYBM5M")
                 result.putInt("tracks", preview.tracks.size)

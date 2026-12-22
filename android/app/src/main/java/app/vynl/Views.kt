@@ -122,13 +122,23 @@ fun Context.label(value: String, size: Int, color: Int = WHITE, bold: Boolean = 
         includeFontPadding = false
     }
 
-fun Context.art(song: Song, radius: Int = 4, large: Boolean = false, ready: (Bitmap) -> Unit = {}) = ImageView(this).apply {
-    scaleType = ImageView.ScaleType.CENTER_CROP
-    surface(0xFF373737.toInt(), radius)
-    setImageResource(R.drawable.record)
-    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    Covers.show(this, song, large, ready)
-}
+fun Context.art(song: Song, radius: Int = 4, large: Boolean = false, ready: (Bitmap) -> Unit = {}): ImageView =
+    object : ImageView(this) {
+        private var requested = false
+        override fun onDraw(canvas: Canvas) {
+            // A scroll view can contain hundreds of covers. Only fetch the ones being drawn.
+            if (!requested) {
+                requested = true
+                post { if (isAttachedToWindow) Covers.show(this, song, large, ready) else requested = false }
+            }
+            super.onDraw(canvas)
+        }
+    }.apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        surface(0xFF373737.toInt(), radius)
+        setImageResource(R.drawable.record)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
 fun Bitmap.shade(): Int {
     var r = 0; var g = 0; var b = 0
