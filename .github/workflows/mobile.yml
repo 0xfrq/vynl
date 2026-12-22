@@ -31,9 +31,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
-      - name: Compile ARM64 native library
-        run: bash android/native.sh arm64-v8a
+          targets: armv7-linux-androideabi,aarch64-linux-android
+      - name: Compile 32-bit and 64-bit ARM libraries
+        run: |
+          bash android/native.sh armeabi-v7a
+          bash android/native.sh arm64-v8a
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -42,15 +44,43 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - name: Assemble APK
-        run: gradle -p android :app:assembleRelease --console=plain --no-daemon
+        run: gradle -p android -ParmPackages :app:assembleRelease --console=plain --no-daemon
       - name: Verify signature, ABI and size
         run: |
-          apk="android/app/build/outputs/apk/release/app-release.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
-          unzip -l "$apk" | grep 'lib/arm64-v8a/libvynl.so'
-          cp "$apk" vynl-arm64.apk
-          sha256sum vynl-arm64.apk > vynl-arm64.apk.sha256
-          echo "APK size $(stat -c%s "$apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          verify() {
+            local file="android/app/build/outputs/apk/release/app-$1-release.apk"
+            local apk="vynl-$2.apk"
+            shift 2
+            "$tools/apksigner" verify --verbose --min-sdk-version 26 "$file"
+            "$tools/aapt" dump badging "$file" | grep -E 'sdkVersion|native-code|targetSdkVersion'
+            for abi in "$@"; do
+              unzip -l "$file" | grep -F "lib/$abi/libvynl.so"
+              unzip -p "$file" "lib/$abi/libvynl.so" > "$RUNNER_TEMP/verify.so"
+              readelf -h "$RUNNER_TEMP/verify.so" | grep -E 'Class:|Machine:'
+              if [[ "$abi" == armeabi-v7a ]]; then
+                readelf -h "$RUNNER_TEMP/verify.so" | grep 'Class:.*ELF32'
+              else
+                readelf -h "$RUNNER_TEMP/verify.so" | grep 'Class:.*ELF64'
+              fi
+            done
+            cp "$file" "$apk"
+            sha256sum "$apk" > "$apk.sha256"
+            echo "$apk size $(stat -c%s "$apk") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          verify universal universal armeabi-v7a arm64-v8a
+          verify armeabi-v7a arm32 armeabi-v7a
+          verify arm64-v8a arm64 arm64-v8a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vynl-universal
+          path: vynl-universal.apk*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vynl-arm32
+          path: vynl-arm32.apk*
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: vynl-arm64
