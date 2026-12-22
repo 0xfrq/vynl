@@ -7,10 +7,12 @@ The shared Rust library handles the catalog and direct AAC stream selection. It 
 ## Try it on Android
 
 1. Open the [Android builds](https://github.com/0xfrq/vynl/actions/workflows/mobile.yml) and choose a successful run.
-2. Download the `vynl-arm64` artifact, extract the ZIP, and install `vynl-arm64.apk` on an ARM64 phone running Android 8 or later. The ZIP includes the APK's SHA-256 checksum.
+2. Download the **vynl-universal** artifact, extract the ZIP, and install **vynl-universal.apk**. It includes both ARM versions for Android 8 or later, including Android 11 Go. The ZIP includes the APK's SHA-256 checksum.
 3. Find a song with Search, or select **Your Library** and **Open audio files** to play files from the phone. Tap the mini player to expand it.
 
-These test builds use a temporary Android debug key. If a newer build has a different signing certificate, Android requires uninstalling the previous build first. Uninstalling clears local likes, history and settings.
+For a smaller download, use `vynl-arm32` on devices that support `armeabi-v7a` or `vynl-arm64` on devices that support `arm64-v8a`. The universal APK lets Android select the right library automatically. All three are standalone APKs.
+
+These test builds use a temporary Android debug key. All three APKs from the same build share a signature. If a newer build has a different signing certificate, Android requires uninstalling the previous build first. Uninstalling clears local likes, history and settings.
 
 ## Playback
 
@@ -23,6 +25,8 @@ Search and playback requests go to YouTube. On Android, opening lyrics sends the
 ## Check a change
 
 The [device workflow](https://github.com/0xfrq/vynl/actions/workflows/smoke.yml) tests Android at two screen widths. It uses a generated local audio file to check playback after pressing Home and locking the screen, media buttons and automatic track advance. Live guest availability is reported separately. Screenshots and results are in the `emulator-check` artifact.
+
+Run the [Android 11 install check](https://github.com/0xfrq/vynl/actions/workflows/install.yml) with a successful build's run ID to install the universal and ARM32 release APKs on a 32-bit emulator with ARM translation.
 
 The [iOS workflow](https://github.com/0xfrq/vynl/actions/workflows/ios.yml) builds the SwiftUI app on an Apple silicon runner. It targets the iOS simulator. Installing on an iPhone requires Apple signing.
 
