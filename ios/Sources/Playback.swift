@@ -22,8 +22,12 @@ final class Playback: ObservableObject {
     private var end: NSObjectProtocol?
     private var status: NSKeyValueObservation?
     private var wantsPlayback = false
+    private let resolve: (String, Bool) async throws -> URL
 
-    init() {
+    init(resolve: @escaping (String, Bool) async throws -> URL = { id, saver in
+        try await Music.shared.stream(id, saver: saver)
+    }) {
+        self.resolve = resolve
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
         center.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
@@ -73,7 +77,7 @@ final class Playback: ObservableObject {
         let track = songs[at]
         task = Task {
             do {
-                let url = try await Music.shared.stream(track.id, saver: UserDefaults.standard.bool(forKey: "saver"))
+                let url = try await resolve(track.id, UserDefaults.standard.bool(forKey: "saver"))
                 try Task.checkCancellation()
                 let item = AVPlayerItem(url: url)
                 item.preferredForwardBufferDuration = 12
