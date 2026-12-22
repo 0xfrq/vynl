@@ -71,6 +71,10 @@ object Music {
         try {
             http.connectTimeout = 6500
             http.readTimeout = 10000
+            if (url == "https://music.youtube.com/") {
+                val headers = JSONObject(Core.run("request", "home:", "{}")).getJSONObject("headers")
+                http.setRequestProperty("User-Agent", headers.getString("User-Agent"))
+            }
             if (request != null) {
                 http.doOutput = true
                 http.setRequestProperty("Content-Type", "application/json; charset=UTF-8")

@@ -144,7 +144,7 @@ class Playback : Service() {
                 }
             }
             if (track.local) mp.setDataSource(this, Uri.parse(url))
-            else mp.setDataSource(url, mapOf("User-Agent" to requireNotNull(ua)))
+            else mp.setDataSource(this, Uri.parse(url), mapOf("User-Agent" to requireNotNull(ua)))
             mp.prepareAsync()
         } catch (_: Exception) { fail("error") }
     }
