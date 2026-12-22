@@ -1,0 +1,26 @@
+[package]
+name = "vynl"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+rquickjs = { version = "0.14", default-features = false, features = ["std"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+rquickjs = { version = "0.14", default-features = false, features = ["std", "bindgen"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+lto = true
+codegen-units = 1
+panic = "abort"
