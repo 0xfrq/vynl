@@ -130,7 +130,20 @@ class Smoke : Instrumentation() {
             Thread.sleep(6000)
             capture("home")
             // Public catalog availability varies by runner. Keep the offline checks deterministic.
-            val remote = runCatching { Music.browse("search:jazz").firstOrNull() }.getOrNull()
+            val candidates = runCatching { Music.browse("search:jazz").take(3) }.getOrDefault(emptyList())
+            val remote = candidates.firstOrNull { song ->
+                // Never put stream URLs, visitor data or the server's message in CI logs.
+                runCatching {
+                    val body = Music.playerResponse(song.id)
+                    val status = org.json.JSONObject(body).optJSONObject("playabilityStatus")?.optString("status")
+                    val safe = status?.takeIf { it.matches(Regex("[A-Z_]{1,40}")) } ?: "UNKNOWN"
+                    result.putString("catalogStatus",safe)
+                    Core.run("stream","auto",body) != "null"
+                }.getOrElse {
+                    result.putString("catalogStatus",it.javaClass.simpleName)
+                    false
+                }
+            }
             if (remote != null) {
                 runOnMainSync { player.play(listOf(remote), 0) }
                 val started = runCatching { waitUntil { player.playing && player.position > 250 } }.isSuccess
@@ -150,7 +163,7 @@ class Smoke : Instrumentation() {
                 }
                 runOnMainSync { if (player.playing || player.loading) player.toggle() }
                 Thread.sleep(800)
-            } else result.putString("liveStream", "no results")
+            } else result.putString("liveStream", if (candidates.isEmpty()) "no results" else "no direct audio")
             click(Core.tr("search"))
             capture("search")
             click(Core.tr("library"))

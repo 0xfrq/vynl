@@ -123,7 +123,7 @@ object Music {
             link.host in setOf("youtube.com", "www.youtube.com", "music.youtube.com", "youtu.be")) {
             val id = if (link.host == "youtu.be") link.lastPathSegment else link.getQueryParameter("v")
             if (id != null && id.matches(Regex("[a-zA-Z0-9_-]{11}"))) {
-                val info = JSONObject(response("play:$id")).getJSONObject("videoDetails")
+                val info = JSONObject(playerResponse(id)).getJSONObject("videoDetails")
                 return listOf(Song(id, info.getString("title"), info.optString("author"), "https://i.ytimg.com/vi/$id/hqdefault.jpg"))
             }
         }
@@ -133,8 +133,10 @@ object Music {
         return songs
     }
 
+    fun playerResponse(id: String) = response("play:" + id)
+
     fun stream(song: Song, saver: Boolean): JSONObject? {
-        val result = Core.run("stream", if (saver) "saver" else "auto", response("play:" + song.id))
+        val result = Core.run("stream", if (saver) "saver" else "auto", playerResponse(song.id))
         return if (result == "null") null else JSONObject(result)
     }
 }
