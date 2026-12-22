@@ -4,6 +4,8 @@ mkdir -p device-check
 adb install android/app/build/outputs/apk/debug/app-debug.apk
 adb install android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb logcat -c
+adb shell locksettings set-disabled false
+adb shell settings put secure lock_screen_lock_after_timeout 0
 for width in 360 412; do
     adb shell wm density 320
     adb shell wm size "$((width * 2))x1600"

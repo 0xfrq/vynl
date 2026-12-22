@@ -18,6 +18,38 @@ class Smoke : Instrumentation() {
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
     private lateinit var activity: Activity
     private lateinit var player: Playback
+    private fun shell(cmd: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(cmd)).use { it.readBytes() }
+    }
+    private fun background(result: Bundle) {
+        val power = targetContext.getSystemService(PowerManager::class.java)
+        val lock = targetContext.getSystemService(KeyguardManager::class.java)
+        fun advancing(condition: () -> Boolean) {
+            var start = 0
+            runOnMainSync { start = player.position }
+            waitUntil { condition() && player.playing && player.position >= start + 2500 }
+        }
+        shell("input keyevent KEYCODE_HOME")
+        advancing { !activity.hasWindowFocus() }
+        result.putString("homePlayback", "passed")
+        try {
+            shell("input keyevent KEYCODE_SLEEP")
+            advancing { !power.isInteractive }
+            result.putString("screenOffPlayback", "passed")
+            result.putString("keyguard", lock.isKeyguardLocked.toString())
+            shell("cmd media_session dispatch pause")
+            waitUntil { !player.playing }
+            shell("cmd media_session dispatch play")
+            advancing { !power.isInteractive }
+            shell("cmd media_session dispatch next")
+            waitUntil { player.playing && player.index == 1 }
+            result.putString("backgroundControls", "passed")
+            shell("cmd media_session dispatch pause")
+        } finally {
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+        }
+    }
     private fun capture(name: String) {
         waitForIdleSync()
         Thread.sleep(400)
@@ -110,7 +142,7 @@ class Smoke : Instrumentation() {
             runOnMainSync { player.seek(6000) }
             waitUntil { player.shuffle && player.repeatMode == 1 && player.position >= 5500 }
             click(Core.tr("back"))
-            click(Core.tr("pause"))
+            background(result)
             targetContext.unbindService(connection)
             targetContext.contentResolver.delete(android.net.Uri.parse(test.id),null,null)
             result.putString("checks","passed")

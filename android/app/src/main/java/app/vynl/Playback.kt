@@ -96,7 +96,7 @@ class Playback : Service() {
         index = at
         wanted = true
         if (!active) {
-            startService(Intent(this, Playback::class.java))
+            startForegroundService(Intent(this, Playback::class.java))
             active = true
             session.isActive = true
         }
