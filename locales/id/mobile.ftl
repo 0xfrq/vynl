@@ -16,6 +16,7 @@ songs = Lagu
 albums = Album
 artists = Artis
 playlists = Playlist
+playlist = Playlist
 community = Playlist komunitas
 videos = Video
 load-more = Muat lagi

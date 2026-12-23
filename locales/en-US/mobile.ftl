@@ -16,6 +16,7 @@ songs = Songs
 albums = Albums
 artists = Artists
 playlists = Playlists
+playlist = Playlist
 community = Community playlists
 videos = Videos
 load-more = Load more
