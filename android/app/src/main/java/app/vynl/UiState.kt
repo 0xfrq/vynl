@@ -51,8 +51,15 @@ class UiState {
         sheet = null
     }
 
+    fun openArtist(name: String) {
+        if (name.isBlank()) return
+        expanded = false
+        panel = "art"
+        fullLyrics = false
+        openDetail(Card(name, "", "", "artist:$name", null))
+    }
+
     fun openDetail(card: Card) {
-        libraryView = "main"
         playlist = null
         detailStack = detailStack + card
         sheet = null

@@ -214,11 +214,12 @@ class PlayerPanel(
         loaded = true
         val duration = p.duration
         Music.io.execute {
-            val answer = runCatching { Lyrics.load(track, duration) }
+            val answer = runCatching { kotlinx.coroutines.runBlocking { Lyrics.load(track, duration) } }
             Music.main.post {
                 if (host.isDestroyed || !view.isAttachedToWindow) return@post
                 linesBox.removeAllViews()
-                val lines = answer.getOrDefault(emptyList())
+                val sheet = answer.getOrDefault(LyricSheet(emptyList()))
+                val lines = sheet.lines
                 with(host) {
                     if (lines.isEmpty()) {
                         linesBox.put(label(tr(if (answer.isFailure) "offline" else "no-lyrics"), 18, WHITE, true, 4))
@@ -240,7 +241,14 @@ class PlayerPanel(
                             linesBox.put(this)
                         }
                     }
-                    linesBox.put(label("LRCLIB", 13, SECONDARY, true).apply { inset(0, 32) })
+                    for (credit in sheet.credits) {
+                        linesBox.put(label(credit.name, 13, SECONDARY, true).apply {
+                            inset(0, 12)
+                            credit.url?.let { url ->
+                                tap { host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                            }
+                        })
+                    }
                     if (!synced) return@post
                     var last = -1
                     var scrolled = -1

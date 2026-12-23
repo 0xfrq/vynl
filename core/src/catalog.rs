@@ -53,6 +53,7 @@ fn track(row: &Value) -> Option<Value> {
         &row["playlistItemData"]["videoId"],
         &row["videoId"],
         &row["navigationEndpoint"]["watchEndpoint"]["videoId"],
+        &row["onTap"]["watchEndpoint"]["videoId"],
         &col(0)["runs"][0]["navigationEndpoint"]["watchEndpoint"]["videoId"],
     ]
     .into_iter()
@@ -76,7 +77,15 @@ fn track(row: &Value) -> Option<Value> {
             })
         })
         .and_then(|r| r["text"].as_str())
-        .or_else(|| first(meta))
+        .or_else(|| {
+            items(&meta["runs"])
+                .iter()
+                .filter_map(|r| r["text"].as_str())
+                .find(|s| {
+                    !matches!(*s, "Song" | "Video" | "Episode" | " • " | " · ")
+                        && !s.trim().is_empty()
+                })
+        })
         .unwrap_or("");
     let art = artwork(row);
     Some(json!({"id":id,"title": title,"artist":artist,"art":art}))
@@ -111,8 +120,60 @@ fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
+fn video_kind(endpoint: &Value) -> Option<&str> {
+    endpoint["watchEndpoint"]["watchEndpointMusicSupportedConfigs"]["watchEndpointMusicConfig"]["musicVideoType"].as_str()
+}
+
+fn page_kind(endpoint: &Value) -> Option<&str> {
+    endpoint["browseEndpoint"]["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]["pageType"].as_str()
+}
+
+fn search_metadata(row: &Value, item: &mut Value) {
+    let col =
+        |n: usize| &row["flexColumns"][n]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+    let endpoints = [
+        &row["onTap"],
+        &row["navigationEndpoint"],
+        &col(0)["runs"][0]["navigationEndpoint"],
+        &row["title"]["runs"][0]["navigationEndpoint"],
+        &row["overlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]
+            ["playNavigationEndpoint"],
+        &row["thumbnailOverlay"]["musicItemThumbnailOverlayRenderer"]["content"]["musicPlayButtonRenderer"]
+            ["playNavigationEndpoint"],
+    ];
+    let kind = if item["id"].is_string() {
+        endpoints.iter().find_map(|e| video_kind(e))
+    } else {
+        endpoints.iter().find_map(|e| page_kind(e))
+    };
+    if let Some(kind) = kind {
+        item["kind"] = kind.into();
+    }
+    let meta = [col(1), col(2), &row["subtitle"], &row["shortBylineText"]];
+    for run in meta.iter().flat_map(|v| items(&v["runs"])) {
+        let endpoint = &run["navigationEndpoint"];
+        let id = endpoint["browseEndpoint"]["browseId"]
+            .as_str()
+            .unwrap_or("");
+        if !id.is_empty() && id.starts_with("UC") && item["artistId"].is_null() {
+            item["artistId"] = id.into();
+            if let Some(kind) = page_kind(endpoint) {
+                item["artistKind"] = kind.into();
+            }
+        }
+        if id.starts_with("MPRE") && item["albumId"].is_null() {
+            item["albumId"] = id.into();
+        }
+    }
+    let counts = meta.iter().map(|v| text(v)).collect::<Vec<_>>().join(" ");
+    if counts.contains("plays") || counts.contains("views") || counts.contains("play") {
+        item["popularity"] = counts.into();
+    }
+}
+
 fn entry(row: &Value) -> Option<Value> {
-    if let Some(song) = track(row) {
+    if let Some(mut song) = track(row) {
+        search_metadata(row, &mut song);
         return Some(song);
     }
     let col =
@@ -142,9 +203,10 @@ fn entry(row: &Value) -> Option<Value> {
                     .map(|p| format!("VL{p}"))
             });
         if let Some(id) = id.filter(|s| crate::player::valid_browse_id(s)) {
-            return Some(
-                json!({"browseId":id, "title":title, "artist":subtitle,"art":artwork(row)}),
-            );
+            let mut item =
+                json!({"browseId":id, "title":title, "artist":subtitle,"art":artwork(row)});
+            search_metadata(row, &mut item);
+            return Some(item);
         }
     }
     None
@@ -230,7 +292,7 @@ pub fn sections(page: Value) -> Value {
         });
         let mut list = entries(&shelf["contents"]);
         if section.get("musicCardShelfRenderer").is_some()
-            && let Some(lead) = entry(shelf)
+            && let Some(mut lead) = entry(shelf)
         {
             // The songs under an artist's top result may only list a type and duration.
             if lead["browseId"]
@@ -249,6 +311,7 @@ pub fn sections(page: Value) -> Value {
                     }
                 }
             }
+            lead["topResult"] = true.into();
             list.insert(0, lead);
             title.clear();
         }
@@ -312,6 +375,23 @@ pub fn sections(page: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_keeps_the_official_top_song_and_its_catalog_metadata() {
+        let lead = json!({
+            "title":{"runs":[{"text":"Glimpse of Us"}]},
+            "subtitle":{"runs":[{"text":"Song"},{"text":" • "},{"text":"Joji","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}}]},
+            "onTap":{"watchEndpoint":{"videoId":"nx6EPle_ZrE","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}},
+            "contents":[{"musicResponsiveListItemRenderer":{"title":{"simpleText":"Reupload"},"playlistItemData":{"videoId":"12345678901"},"navigationEndpoint":{"watchEndpoint":{"videoId":"12345678901","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_UGC"}}}}}}]
+        });
+        let result = sections(json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicCardShelfRenderer":lead}]}}}}]}}}));
+        let entries = &result["shelves"][0]["items"];
+        assert_eq!(entries[0]["title"], "Glimpse of Us");
+        assert_eq!(entries[0]["artist"], "Joji");
+        assert_eq!(entries[0]["kind"], "MUSIC_VIDEO_TYPE_ATV");
+        assert_eq!(entries[0]["artistId"], "UCartist");
+        assert_eq!(entries[0]["topResult"], true);
+        assert_eq!(entries[1]["kind"], "MUSIC_VIDEO_TYPE_UGC");
+    }
     #[test]
     fn preserves_home_filters_cards_and_session_status() {
         let chip = json!({"chipCloudChipRenderer":{"text":{"simpleText":"Relax"},"navigationEndpoint":{"browseEndpoint":{"params":"abc"}}}});

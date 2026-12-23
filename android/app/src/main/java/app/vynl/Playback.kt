@@ -365,6 +365,7 @@ class Playback : Service() {
             val item = removeAt(from)
             if (to != null) add(to, item) else original = original?.minus(item)
         }
+        if (to != null && shuffle) original = queue
         queueChanged()
     }
 
@@ -409,7 +410,7 @@ class Playback : Service() {
         val busy = playing || loading
         return Notification.Builder(this, "music")
             .setContentTitle(track.title).setContentText(track.artist).setContentIntent(open)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(busy).setOnlyAlertOnce(true)
             .addAction(android.R.drawable.ic_media_previous, tr("previous"), control("previous"))
             .addAction(if (busy) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,

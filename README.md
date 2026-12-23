@@ -49,7 +49,7 @@ Open **Your Library → Accounts and sync → Set up accounts**. Both integratio
 
 API permissions, quotas and playlist ownership can limit access. After a partial failure, run another review to check which additions remain. Disconnecting in Vynl clears local access. To revoke permissions, use each provider’s account settings.
 
-Search suggestions, search, radio and playback requests go to YouTube. On Android, opening lyrics sends the song title and artist to LRCLIB. Local file names stay on the device.
+Search suggestions, search, radio and playback requests go to YouTube. On Android, opening lyrics looks for word and line timing from Unison, NetEase Cloud Music, LRCLIB, and the Better Lyrics proxy used by Aeri. These requests can include the song title, artist, video ID, and duration. Local file names stay on the device.
 
 ## Check a change
 

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.provider.Settings
 import app.vynl.Core.tr
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
@@ -26,6 +28,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +54,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -57,6 +63,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -99,6 +106,7 @@ fun rememberCover(source: String, side: Int): State<Bitmap?> {
             value = null
             return@produceState
         }
+        value = null
         Covers.artwork(context, source, side) { value = it }
     }
 }
@@ -148,65 +156,49 @@ fun Artwork(
     }
 }
 
-private fun blurred(source: Bitmap, maxSide: Int = 32): Bitmap {
-    val scale = maxSide.toFloat() / maxOf(source.width, source.height).coerceAtLeast(1)
-    val width = (source.width * scale).toInt().coerceAtLeast(2)
-    val height = (source.height * scale).toInt().coerceAtLeast(2)
-    return Bitmap.createScaledBitmap(source, width, height, true)
+private fun ambientPalette(bitmap: Bitmap): List<Color> {
+    val sample = Bitmap.createScaledBitmap(bitmap, 5, 5, true)
+    return listOf(0 to 0, 4 to 1, 1 to 4, 4 to 4).map { (x, y) ->
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(sample.getPixel(x, y), hsv)
+        hsv[1] = (hsv[1] * 1.3f).coerceIn(0.18f, 0.9f)
+        hsv[2] = (hsv[2] * 1.05f).coerceIn(0.36f, 0.82f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
 }
 
 @Composable
-fun AmbientArtwork(source: String, playing: Boolean, modifier: Modifier = Modifier): ImageBitmap? {
-    val bitmap by rememberCover(source, 640)
+fun AmbientArtwork(source: String, playing: Boolean, modifier: Modifier = Modifier) {
+    val bitmap by rememberCover(source, 384)
     val reduced = rememberReducedMotion()
-    val small = remember(bitmap) { bitmap?.let { blurred(it) } }?.asImageBitmap()
-    val transition = rememberInfiniteTransition(label = "ambient")
-    val drift by transition.animateFloat(
-        initialValue = -6f,
-        targetValue = 37f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 21000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ambient drift",
-    )
-    val scale by transition.animateFloat(
-        initialValue = 1.08f,
-        targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 21000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ambient scale",
-    )
-    if (small != null) {
-        Image(
-            bitmap = small,
-            contentDescription = null,
-            modifier = modifier
-                .fillMaxSize()
-                .then(
-                    if (playing && !reduced) {
-                        Modifier.graphicsLayer {
-                            rotationZ = drift
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                    } else {
-                        Modifier.graphicsLayer {
-                            rotationZ = -6f
-                            scaleX = 1.08f
-                            scaleY = 1.08f
-                        }
-                    },
-                ),
-            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-            colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-                androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(1.65f) },
-            ),
-        )
+    val palette = remember(bitmap) {
+        bitmap?.let(::ambientPalette) ?: listOf(Color(0xFF5A263D), Color(0xFF573C61), Color(0xFF292338), Color(0xFF363B4A))
     }
-    return small
+    var phase by remember { mutableFloatStateOf(0.35f) }
+    LaunchedEffect(playing, reduced) {
+        if (!playing || reduced) return@LaunchedEffect
+        var previous = withFrameNanos { it }
+        while (true) {
+            val frame = withFrameNanos { it }
+            phase = (phase + (frame - previous).coerceAtMost(100_000_000L) / 21_000_000_000f) % 1f
+            previous = frame
+        }
+    }
+    Crossfade(palette, modifier = modifier, animationSpec = tween(650), label = "ambient palette") { colors ->
+        Canvas(Modifier.fillMaxSize()) {
+            val t = (kotlin.math.sin(phase * 2f * kotlin.math.PI).toFloat() + 1f) / 2f
+            drawRect(colors[3])
+            val radius = size.maxDimension * 0.62f
+            val centers = listOf(
+                Offset(size.width * (0.12f + 0.63f * t), size.height * 0.14f),
+                Offset(size.width * (0.94f - 0.6f * t), size.height * (0.4f + 0.25f * t)),
+                Offset(size.width * (0.2f + 0.25f * t), size.height * (0.96f - 0.28f * t)),
+            )
+            centers.forEachIndexed { index, center ->
+                drawRect(Brush.radialGradient(listOf(colors[index], colors[index].copy(alpha = 0f)), center, radius))
+            }
+        }
+    }
 }
 
 @Composable
@@ -567,7 +559,7 @@ fun SongRow(
                             PlayingBars(Color.White)
                         }
                     } else {
-                        Artwork(song.art, Modifier.fillMaxSize(), corner = 6.dp, side = 160)
+                        Artwork(song.cover, Modifier.fillMaxSize(), corner = 6.dp, side = 160)
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -875,6 +867,8 @@ fun VSeekBar(
 fun MiniPlayer(
     ui: UiState,
     controller: PlayerController,
+    onOpenDrag: (Float) -> Unit,
+    onOpenDragEnd: (Boolean) -> Unit,
 ) {
     val colors = vcolors()
     val state = controller.state
@@ -889,20 +883,26 @@ fun MiniPlayer(
             .pointerInput(song.id, threshold) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    var total = 0f
-                    var opened = false
+                    var delta = Offset.Zero
+                    var vertical = false
+                    var horizontal = false
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) break
-                        total += change.position.y - change.previousPosition.y
-                        if (total < -12f) {
+                        delta += change.position - change.previousPosition
+                        if (!vertical && !horizontal && delta.getDistance() > viewConfiguration.touchSlop) {
+                            vertical = delta.y < 0f && kotlin.math.abs(delta.y) > kotlin.math.abs(delta.x)
+                            horizontal = kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y)
+                        }
+                        if (vertical) {
                             change.consume()
-                        }
-                        if (total < -threshold && !opened) {
-                            opened = true
-                            ui.openPlayer()
-                        }
+                            onOpenDrag((-delta.y).coerceAtLeast(0f))
+                        } else if (horizontal) change.consume()
+                    }
+                    if (vertical) onOpenDragEnd(delta.y < -threshold)
+                    else if (horizontal && kotlin.math.abs(delta.x) > threshold) {
+                        controller.step(if (delta.x < 0) 1 else -1)
                     }
                 }
             }
@@ -917,7 +917,7 @@ fun MiniPlayer(
                 .semantics { contentDescription = tr("now") },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Artwork(song.art, Modifier.size(33.dp), corner = 6.dp, side = 160)
+            Artwork(song.cover, Modifier.size(33.dp), corner = 6.dp, side = 160)
             Spacer(Modifier.width(10.dp))
             VText(
                 song.title,
@@ -963,24 +963,41 @@ fun TabDock(ui: UiState) {
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        BoxWithConstraints(
             Modifier
                 .weight(1f)
                 .height(62.dp)
                 .glass(colors, 100.dp)
                 .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.CenterStart,
         ) {
             val tabs = listOf("home" to "home", "new" to "new", "library" to "library")
+            val selection = tabs.indexOfFirst { it.first == ui.tab }
+            val tabWidth = maxWidth / tabs.size
+            val indicator by animateDpAsState(
+                tabWidth * selection.coerceAtLeast(0),
+                androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 330f),
+                label = "tab selection",
+            )
+            val indicatorAlpha by animateFloatAsState(if (selection >= 0) 1f else 0f, tween(190), label = "tab visibility")
+            Box(
+                Modifier
+                    .offset(x = indicator)
+                    .width(tabWidth)
+                    .fillMaxHeight()
+                    .alpha(indicatorAlpha)
+                    .clip(RoundedCornerShape(60.dp))
+                    .background(colors.active),
+            )
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             for ((key, label) in tabs) {
                 val active = ui.tab == key
-                val bg = if (active) colors.active else Color.Transparent
+                val tint by animateColorAsState(if (active) colors.accent else colors.fg, tween(200), label = "tab tint")
                 Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(60.dp))
-                        .background(bg)
                         .clickable(onClickLabel = tr(label)) {
                             if (!active) ui.openTab(key)
                         },
@@ -990,14 +1007,14 @@ fun TabDock(ui: UiState) {
                         VIcon(
                             if (key == "library") "library" else key,
                             24.dp,
-                            if (active) colors.accent else colors.fg,
+                            tint,
                         )
                         Spacer(Modifier.height(3.dp))
                         VText(
                             tr(label),
                             size = 10.5.sp,
                             weight = 570,
-                            color = if (active) colors.accent else colors.fg,
+                            color = tint,
                             letterSpacing = (-0.18).sp,
                             lineHeight = 11.sp,
                             maxLines = 1,
@@ -1005,6 +1022,7 @@ fun TabDock(ui: UiState) {
                     }
                 }
             }
+        }
         }
         Box(
             Modifier

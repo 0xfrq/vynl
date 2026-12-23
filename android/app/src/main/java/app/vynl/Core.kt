@@ -24,6 +24,9 @@ object Core {
 
 data class Song(val id: String, val title: String, val artist: String, val art: String) {
     val local get() = id.startsWith("content://")
+    val cover get() = art.ifBlank {
+        if (!local && id.matches(Regex("[A-Za-z0-9_-]{11}"))) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
+    }
     fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist).put("art", art)
     companion object {
         fun list(text: String): List<Song> {
@@ -50,7 +53,14 @@ class Library(context: Context) {
     }
     fun played(song: Song) {
         save("history", listOf(song) + songs("history").filterNot { it.id == song.id }.take(49))
+        val counts = JSONObject(store.getString("play-counts", "{}") ?: "{}")
+        counts.put(song.id, (counts.optInt(song.id).coerceIn(0, 10000) + 1))
+        val recent = songs("history").map { it.id }.toSet() + songs("favorites").map { it.id }
+        counts.keys().asSequence().toList().filterNot { it in recent }.forEach { counts.remove(it) }
+        store.edit().putString("play-counts", counts.toString()).apply()
     }
+    fun playCount(song: Song): Int = JSONObject(store.getString("play-counts", "{}") ?: "{}").optInt(song.id)
+
     fun toggle(song: Song) {
         val old = songs("favorites")
         if (old.any { it.id == song.id }) save("favorites", old.filterNot { it.id == song.id })
@@ -67,7 +77,7 @@ object Music {
     val main = Handler(Looper.getMainLooper())
 
     fun fetch(url: String, request: JSONObject? = null, limit: Int = 4_000_000, agent: String? = null,
-              account: String? = null): ByteArray {
+              account: String? = null, referer: String? = null, form: String? = null): ByteArray {
         val http = URL(url).openConnection() as HttpsURLConnection
         try {
             http.connectTimeout = 6500
@@ -79,6 +89,7 @@ object Music {
                 http.setRequestProperty("X-Goog-Request-Time", (System.currentTimeMillis() / 1000).toString())
             }
             if (agent != null) http.setRequestProperty("User-Agent", agent)
+            if (referer != null) http.setRequestProperty("Referer", referer)
             if (url == "https://music.youtube.com/") {
                 val headers = JSONObject(Core.run("request", "home:", "{}")).getJSONObject("headers")
                 http.setRequestProperty("User-Agent", headers.getString("User-Agent"))
@@ -96,6 +107,15 @@ object Music {
                     http.setRequestProperty(key, headers.getString(key))
                 }
                 http.outputStream.use { it.write(request.getJSONObject("body").toString().toByteArray()) }
+            }
+            if (form != null) {
+                check(request == null && account == null)
+                val bytes = form.toByteArray(Charsets.UTF_8)
+                http.requestMethod = "POST"
+                http.doOutput = true
+                http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                http.setFixedLengthStreamingMode(bytes.size)
+                http.outputStream.use { it.write(bytes) }
             }
             if (http.responseCode !in 200..299) {
                 if (account != null) {

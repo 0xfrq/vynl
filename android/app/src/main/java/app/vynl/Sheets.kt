@@ -355,7 +355,7 @@ private fun SongOptionsBody(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(song.art, Modifier.size(62.dp), corner = 9.dp, side = 384)
+        Artwork(song.cover, Modifier.size(62.dp), corner = 9.dp, side = 384)
         Column(Modifier.weight(1f)) {
             VText(song.title, size = 19.sp, weight = 590, maxLines = 2, overflow = TextOverflow.Ellipsis)
             VText(
@@ -384,8 +384,14 @@ private fun SongOptionsBody(
         ui.closeSheet()
         ui.showNotice(tr("queued"))
     }
+    if (!song.local && song.artist.isNotBlank()) {
+        SheetOption(icon = "artist", label = tr("artists")) {
+            ui.openArtist(song.artist)
+        }
+    }
     if (!song.local) {
         SheetOption(icon = "lyrics", label = tr("view-lyrics")) {
+            if (controller.state.song?.id != song.id) controller.play(listOf(song), 0)
             ui.openPlayer("lyrics")
         }
     }
@@ -451,7 +457,7 @@ private fun QueuePickerBody(ui: UiState, controller: PlayerController, library: 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Artwork(song.art, Modifier.size(43.dp), corner = 6.dp, side = 160)
+                    Artwork(song.cover, Modifier.size(43.dp), corner = 6.dp, side = 160)
                     Column(Modifier.weight(1f)) {
                         VText(song.title, size = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         VText(

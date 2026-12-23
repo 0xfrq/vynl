@@ -5,12 +5,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // A channel, album or playlist can never become a player queue entry.
-data class Card(val title: String, val byline: String, val image: String, val target: String, val track: Song?) {
+data class Card(
+    val title: String, val byline: String, val image: String, val target: String, val track: Song?,
+    val kind: String = "", val artistId: String = "", val artistKind: String = "", val albumId: String = "",
+    val popularity: String = "", val topResult: Boolean = false,
+) {
     val art get() = track ?: Song("", title, byline, image)
     val artist get() = target.startsWith("UC")
 
     companion object {
-        fun song(value: Song) = Card(value.title, value.artist, value.art, "", value)
+        fun song(value: Song) = Card(value.title, value.artist, value.cover, "", value)
         fun parse(item: JSONObject): Card? {
             val title = item.optString("title")
             val byline = item.optString("artist")
@@ -18,8 +22,16 @@ data class Card(val title: String, val byline: String, val image: String, val ta
             val id = item.optString("id")
             val target = item.optString("browseId")
             if (title.isBlank()) return null
-            if (id.matches(Regex("[a-zA-Z0-9_-]{11}"))) return song(Song(id, title, byline, image))
-            return if (target.matches(Regex("[a-zA-Z0-9_-]{3,256}"))) Card(title, byline, image, target, null) else null
+            val card = when {
+                id.matches(Regex("[a-zA-Z0-9_-]{11}")) -> song(Song(id, title, byline, image))
+                target.matches(Regex("[a-zA-Z0-9_-]{3,256}")) -> Card(title, byline, image, target, null)
+                else -> return null
+            }
+            return card.copy(
+                kind = item.optString("kind"), artistId = item.optString("artistId"),
+                artistKind = item.optString("artistKind"), albumId = item.optString("albumId"),
+                popularity = item.optString("popularity"), topResult = item.optBoolean("topResult"),
+            )
         }
     }
 }
@@ -42,7 +54,7 @@ data class CatalogPage(
         return copy(shelves = shelves.map { shelf ->
             shelf.copy(entries = shelf.entries.map { item ->
                 val track = item.track
-                if (track != null && track.art.isBlank()) Card.song(track.copy(art = cover)) else item
+                if (track != null && track.art.isBlank()) item.copy(image = cover, track = track.copy(art = cover)) else item
             })
         })
     }

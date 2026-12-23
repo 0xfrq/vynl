@@ -201,10 +201,10 @@ fun HomeScreen(
                             contentPadding = PaddingValues(horizontal = edge),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            itemsIndexed(first.entries) { index, card ->
+                            items(first.entries) { card ->
                                 FeatureCard(
                                     card = card,
-                                    kicker = kicker(card, index),
+                                    kicker = first.title.ifBlank { tr("top-picks") },
                                     modifier = Modifier.width(featureWidth),
                                     onOpen = {
                                         val song = card.track
@@ -251,7 +251,7 @@ fun HomeScreen(
                             )
                         }
                     }
-                    val allSongs = shelf.entries.all { it.track != null }
+                    val allSongs = !shelf.carousel && shelf.entries.all { it.track != null }
                     if (allSongs) {
                         item(key = "songs-${shelf.title}-${shelf.entries.first().title}") {
                             val songs = shelf.songs
@@ -323,35 +323,34 @@ fun HomeScreen(
 @Composable
 fun NewScreen(
     ui: UiState,
-    home: LoadState<CatalogPage>,
     newReleases: LoadState<CatalogPage>,
+    artistReleases: List<Card>,
+    releaseLoading: Boolean,
     controller: PlayerController,
     connections: Connections,
     onProfile: () -> Unit,
     onRefresh: () -> Unit,
-    onSearchRequest: (String) -> Unit,
 ) {
-    val colors = vcolors()
     val edge = edge()
-    val screen = LocalConfiguration.current.screenWidthDp.dp
-    val available = (screen - edge * 2).coerceAtLeast(240.dp)
+    val scope = rememberCoroutineScope()
+    fun playRelease(card: Card) {
+        scope.launch {
+            val songs = withContext(Dispatchers.IO) {
+                runCatching {
+                    Music.catalog("collection:${card.target}", connections.session)
+                        .albumArt(card.image).shelves.flatMap { it.songs }.distinctBy { it.id }
+                }.getOrDefault(emptyList())
+            }
+            if (songs.isEmpty()) ui.openDetail(card) else controller.play(songs, 0)
+        }
+    }
+    val available = (LocalConfiguration.current.screenWidthDp.dp - edge * 2).coerceAtLeast(240.dp)
     val featureWidth = available * 0.682f
     val top = statusTop() + 17.dp
     val bottom = 154.dp + navigationBottom()
-    val homePage = (home as? LoadState.Ready)?.value
-    val songs = remember(homePage) {
-        val preferred = homePage?.shelves.orEmpty().filter { shelf ->
-            val title = shelf.title.lowercase()
-            title.contains("new") || title.contains("trend") || title.contains("recent")
-        }
-        val source = if (preferred.isNotEmpty()) preferred else homePage?.shelves.orEmpty()
-        source.flatMap { it.entries.mapNotNull { card -> card.track } }
-            .distinctBy { it.id }
-            .take(9)
-    }
-    val artistCards = remember(homePage) {
-        homePage?.shelves.orEmpty().flatMap { it.entries }.filter { it.artist }.distinctBy { it.title }.take(8)
-    }
+    val catalog = (newReleases as? LoadState.Ready)?.value?.shelves.orEmpty().flatMap { it.entries }
+    val personalTargets = artistReleases.map { it.target }.toSet()
+    val other = catalog.filterNot { it.target in personalTargets }.take(16)
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -364,126 +363,56 @@ fun NewScreen(
                 }
             }
         }
-        when (newReleases) {
-            is LoadState.Loading -> item { LoadingBlock() }
-            is LoadState.Failed -> item {
-                Box(Modifier.padding(horizontal = edge)) { ErrorBlock(onRefresh) }
-            }
-            is LoadState.Ready -> {
-                val page = newReleases.value
-                val cards = page.shelves.flatMap { it.entries }.distinctBy { it.target.ifEmpty { it.title } }
-                val features = cards.take(5)
-                val albums = cards.drop(5).ifEmpty { cards }.take(8)
-                if (features.isNotEmpty()) {
-                    item {
-                        Column(Modifier.padding(horizontal = edge)) {
-                            SectionTitle(tr("new-releases"), plain = true, showChevron = false)
-                        }
-                    }
-                    item {
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = edge),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            itemsIndexed(features) { _, card ->
-                                FeatureCard(
-                                    card = card,
-                                    kicker = tr("new-release"),
-                                    modifier = Modifier.width(featureWidth),
-                                    onOpen = {
-                                        val song = card.track
-                                        if (song != null) controller.play(listOf(song), 0)
-                                        else ui.openDetail(card)
-                                    },
-                                    onPlay = {
-                                        val song = card.track
-                                        if (song != null) controller.play(listOf(song), 0)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                if (songs.isNotEmpty()) {
-                    item {
-                        Column(Modifier.padding(horizontal = edge)) {
-                            SectionTitle(tr("new-songs"), plain = true, showChevron = false)
-                        }
-                    }
-                    item {
-                        val columnWidth = available * 0.92f
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = edge),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(songs.chunked(3)) { columnSongs ->
-                                Column(Modifier.width(columnWidth)) {
-                                    columnSongs.forEachIndexed { index, song ->
-                                        SongRow(
-                                            song = song,
-                                            current = controller.state.song?.id == song.id,
-                                            playing = controller.state.playing,
-                                            favorite = song.id in controller.favorites,
-                                            showSeparator = index < columnSongs.lastIndex,
-                                            onClick = {
-                                                val at = songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                                                controller.play(songs, at)
-                                            },
-                                            onMore = {
-                                                ui.sheetSong = song
-                                                ui.sheet = "options"
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (albums.isNotEmpty()) {
-                    item {
-                        Column(Modifier.padding(horizontal = edge)) {
-                            SectionTitle(tr("featured-albums"), plain = true, showChevron = false)
-                        }
-                    }
-                    item {
-                        Box(Modifier.padding(horizontal = edge)) {
-                            TileGrid(
-                                cards = albums,
-                                onCard = { card ->
-                                    val song = card.track
-                                    if (song != null) controller.play(listOf(song), 0) else ui.openDetail(card)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        if (artistCards.isNotEmpty()) {
+        if (artistReleases.isNotEmpty()) {
             item {
                 Column(Modifier.padding(horizontal = edge)) {
-                    SectionTitle(tr("artists"), plain = true, showChevron = false)
+                    SectionTitle(tr("made-for-you"), plain = true, showChevron = false)
                 }
             }
             item {
-                val tileWidth = (available - 26.dp) / 2.1f
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = edge),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(artistCards) { card ->
-                        SquareTile(
+                    items(artistReleases, key = { it.target }) { card ->
+                        FeatureCard(
                             card = card,
-                            modifier = Modifier.width(tileWidth),
-                            round = true,
-                            onClick = { onSearchRequest(card.title) },
+                            kicker = tr("new-release"),
+                            modifier = Modifier.width(featureWidth),
+                            onOpen = { ui.openDetail(card) },
+                            onPlay = { playRelease(card) },
                         )
                     }
                 }
+            }
+        } else if (releaseLoading) {
+            item {
+                Column(Modifier.padding(horizontal = edge)) {
+                    SectionTitle(tr("made-for-you"), plain = true, showChevron = false)
+                    LoadingBlock()
+                }
+            }
+        }
+        when {
+            other.isNotEmpty() -> {
+                item {
+                    Column(Modifier.padding(horizontal = edge)) {
+                        SectionTitle(tr("new-releases"), plain = true, showChevron = false)
+                    }
+                }
+                item {
+                    Box(Modifier.padding(horizontal = edge)) {
+                        TileGrid(cards = other) { card ->
+                            val song = card.track
+                            if (song == null) ui.openDetail(card) else controller.play(listOf(song), 0)
+                        }
+                    }
+                }
+            }
+            newReleases is LoadState.Loading && artistReleases.isEmpty() -> item { LoadingBlock() }
+            newReleases is LoadState.Failed && artistReleases.isEmpty() -> item {
+                Box(Modifier.padding(horizontal = edge)) { ErrorBlock(onRefresh) }
             }
         }
     }
@@ -1102,8 +1031,10 @@ fun SearchScreen(
     var results by remember { mutableStateOf<LoadState<CatalogPage>?>(null) }
     var suggestionsFor by remember { mutableStateOf("") }
     var resultsFor by remember { mutableStateOf("") }
+    var retry by remember { mutableIntStateOf(0) }
     val token = connections.session
     val version = ui.accountVersion
+    val searchCache = remember(version, retry) { SearchCache() }
     val homePage = (home as? LoadState.Ready)?.value
 
     fun submit() {
@@ -1153,7 +1084,7 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(ui.searchSubmitted, ui.searchFilter, version) {
+    LaunchedEffect(ui.searchSubmitted, ui.searchFilter, version, retry) {
         val query = ui.searchSubmitted.trim()
         if (query.isEmpty()) {
             results = null
@@ -1166,7 +1097,7 @@ fun SearchScreen(
                 if (youtubeLink(query) != null) {
                     CatalogPage.tracks(Music.browse("search:$query"))
                 } else {
-                    Music.catalog("lookup:${ui.searchFilter}:$query", connections.session)
+                    loadOfficialSearch(query, ui.searchFilter, connections.session, searchCache)
                 }
             }
         }
@@ -1302,7 +1233,7 @@ fun SearchScreen(
                 }
             }
         } else {
-            val filters = listOf("all", "songs", "albums", "artists", "playlists", "community", "videos")
+            val filters = listOf("all", "songs", "albums", "artists", "playlists", "videos")
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1333,7 +1264,7 @@ fun SearchScreen(
                 when (state) {
                     is LoadState.Loading -> LoadingBlock()
                     is LoadState.Failed -> Box(Modifier.padding(horizontal = edge)) {
-                        EmptyState(tr("offline"), "", tr("retry"), { ui.searchFilter = ui.searchFilter })
+                        EmptyState(tr("offline"), "", tr("retry"), { retry++ })
                     }
                     is LoadState.Ready -> {
                         val page = state.value
@@ -1393,6 +1324,7 @@ fun DetailScreen(
     val screen = LocalConfiguration.current.screenWidthDp.dp
     val available = (screen - edge * 2).coerceAtLeast(240.dp)
     val artSize = (available * 0.68f).coerceAtMost(285.dp)
+    var resolved by remember(card.target) { mutableStateOf(card) }
     var state by remember(card.target) { mutableStateOf<LoadState<CatalogPage>>(LoadState.Loading) }
     var reload by remember(card.target) { mutableIntStateOf(0) }
     var loadingMore by remember(card.target) { mutableStateOf(false) }
@@ -1407,7 +1339,19 @@ fun DetailScreen(
             return@LaunchedEffect
         }
         state = runCatching {
-            withContext(Dispatchers.IO) { Music.catalog("collection:${card.target}", token) }
+            val target = if (card.target.startsWith("artist:")) {
+                val name = card.target.removePrefix("artist:").removeSuffix(" - Topic")
+                val candidates = withContext(Dispatchers.IO) {
+                    Music.catalog("lookup:artists:$name", token).shelves.flatMap { it.entries }.filter { it.artist }
+                }
+                val match = candidates.firstOrNull { it.title.equals(name, ignoreCase = true) }
+                    ?: candidates.firstOrNull { name.split(" & ", ", ", " feat. ").any { part -> it.title.equals(part, true) } }
+                    ?: error(tr("empty"))
+                resolved = match
+                match.target
+            } else card.target
+            val page = withContext(Dispatchers.IO) { Music.catalog("collection:$target", token) }
+            if (target.startsWith("MPRE")) page.albumArt(resolved.image) else page
         }.fold(
             onSuccess = { LoadState.Ready(it) },
             onFailure = { LoadState.Failed(it.message.orEmpty()) },
@@ -1415,7 +1359,7 @@ fun DetailScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        NestedBar(card.title, onBack)
+        NestedBar(resolved.title, onBack)
         when (val current = state) {
             is LoadState.Loading -> Box(Modifier.weight(1f)) { LoadingBlock() }
             is LoadState.Failed -> Box(Modifier.weight(1f)) {
@@ -1445,32 +1389,32 @@ fun DetailScreen(
                         ) {
                             Spacer(Modifier.height(8.dp))
                             Artwork(
-                                card.image,
+                                resolved.image,
                                 Modifier.size(artSize),
                                 corner = 12.dp,
-                                circle = card.artist,
+                                circle = resolved.artist,
                                 side = 1080,
                             )
                             Spacer(Modifier.height(18.dp))
                             VText(
-                                card.title,
+                                resolved.title,
                                 size = 23.sp,
                                 weight = 700,
                                 letterSpacing = (-0.75).sp,
                                 lineHeight = 27.sp,
                                 textAlign = TextAlign.Center,
                             )
-                            if (card.byline.isNotBlank()) {
+                            if (resolved.byline.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 VText(
-                                    card.byline + if (card.byline.isNotBlank()) " ›" else "",
+                                    resolved.byline + if (resolved.byline.isNotBlank()) " ›" else "",
                                     size = 20.sp,
                                     weight = 500,
                                     color = colors.accent,
                                     letterSpacing = (-0.58).sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { onSearch(card.byline) },
+                                    modifier = Modifier.clickable { ui.openArtist(resolved.byline) },
                                 )
                             }
                             if (allSongs.isNotEmpty()) {

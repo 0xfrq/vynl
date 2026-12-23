@@ -32,7 +32,8 @@ class PlayerController(private val library: Library) {
     var libraryVersion by mutableIntStateOf(0)
         private set
 
-    private var lastSong: String? = null
+    private var lastHistory: List<Song> = emptyList()
+    private var lastPlayCount = 0
 
     fun attach(playback: Playback?) {
         service = playback
@@ -62,8 +63,11 @@ class PlayerController(private val library: Library) {
         position = playback.position
         buffered = playback.buffered
         refreshFavorites()
-        if (song?.id != lastSong) {
-            lastSong = song?.id
+        val history = library.songs("history")
+        val count = song?.let(library::playCount) ?: 0
+        if (history != lastHistory || count != lastPlayCount) {
+            lastHistory = history
+            lastPlayCount = count
             libraryVersion++
         }
     }
