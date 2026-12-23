@@ -137,7 +137,7 @@ object Music {
 
     private fun response(action: String): String {
         // A direct audio request doesn't need the catalog HTML or QuickJS.
-        val cfg = if (action.startsWith("play:")) {
+        val cfg = if (action.startsWith("play:") || action.startsWith("play-ios:")) {
             config?.takeIf { SystemClock.elapsedRealtime() < expires } ?: "{}"
         } else bootstrap()
         val req = JSONObject(Core.run("request", action, cfg))
@@ -203,7 +203,8 @@ object Music {
         return Song.list(Core.run("catalog", "", response(action)))
     }
 
-    fun playerResponse(id: String) = response("play:" + id)
+    fun playerResponse(id: String, ios: Boolean = false) =
+        response((if (ios) "play-ios:" else "play:") + id)
 
     private val requests = Executors.newFixedThreadPool(3)
     private data class Entry(val time: Long, val future: CompletableFuture<JSONObject?>)
@@ -226,8 +227,10 @@ object Music {
         streams[key] = Entry(now, future)
         requests.execute {
             try {
-                val result = Core.run("android-stream", if (saver) "saver" else "auto", playerResponse(song.id))
-                future.complete(if (result == "null") null else JSONObject(result))
+                // visionOS declines Made for Kids songs, which iOS Producer still plays.
+                val result = streamFrom(song, saver, ios = false)
+                    ?: runCatching { streamFrom(song, saver, ios = true) }.getOrNull()
+                future.complete(result)
             } catch (error: Exception) {
                 future.completeExceptionally(error)
             } finally {
@@ -237,6 +240,22 @@ object Music {
             }
         }
         return future
+    }
+
+    private fun streamFrom(song: Song, saver: Boolean, ios: Boolean): JSONObject? {
+        val body = playerResponse(song.id, ios)
+        val result = Core.run(
+            if (ios) "android-stream-ios" else "android-stream",
+            if (saver) "saver" else "auto",
+            body,
+        )
+        if (result != "null") return JSONObject(result)
+        val status = runCatching {
+            val reason = JSONObject(body).optJSONObject("playabilityStatus")
+            "${reason?.optString("status")}: ${reason?.optString("reason")}"
+        }.getOrNull().orEmpty()
+        android.util.Log.i("VynlPlay", "${song.id} ${if (ios) "iOS Producer" else "visionOS"}: $status")
+        return null
     }
 
     fun hls(stream: JSONObject, saver: Boolean): CompletableFuture<String?> =

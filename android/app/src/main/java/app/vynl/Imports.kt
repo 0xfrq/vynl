@@ -183,6 +183,26 @@ class Imports(private val host: Activity, private val play: (List<Song>, Int) ->
         }
     }
 
+    data class Summary(
+        val key: String,
+        val title: String,
+        val cover: String,
+        val count: Int,
+        val total: Int,
+    )
+
+    fun summaries(): List<Summary> = keys().map { key ->
+        Summary(
+            key = key,
+            title = store.getString("$key.name", "").orEmpty(),
+            cover = store.getString("$key.cover", "").orEmpty(),
+            count = store.getInt("$key.count", 0),
+            total = store.getInt("$key.total", 0),
+        )
+    }
+
+    fun openImport(key: String) = open(key)
+
     private fun missing(song: Song) = song.id.startsWith("source-")
     private fun keys() = store.getStringSet("keys", emptySet()).orEmpty().sortedByDescending { store.getLong("$it.time", 0) }
 

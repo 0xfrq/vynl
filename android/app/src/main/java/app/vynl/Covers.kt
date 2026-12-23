@@ -42,6 +42,14 @@ object Covers {
         load(context.applicationContext, song.art, HD, true) {}
     }
 
+    fun artwork(context: Context, source: String, side: Int, ready: (Bitmap?) -> Unit) {
+        if (!source.startsWith("https://")) {
+            ready(null)
+            return
+        }
+        load(context.applicationContext, source, side, false, ready)
+    }
+
     fun show(view: ImageView, song: Song, large: Boolean, ready: (Bitmap) -> Unit) {
         val source = song.art
         if (!source.startsWith("https://")) return

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 const MUSIC: &str = "https://music.youtube.com";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const AUDIO_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const IOS_PRODUCER_UA: &str =
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
 pub fn valid_id(s: &str) -> bool {
     s.len() == 11
@@ -44,18 +46,32 @@ pub fn request(arg: &str, settings: &str) -> Option<Value> {
         .as_str()
         .filter(|s| safe_header(s))
         .unwrap_or("");
-    let (host, endpoint, id, ua, mut client, mut body) = if kind == "play" {
+    let (host, endpoint, id, ua, mut client, mut body) = if kind == "play" || kind == "play-ios" {
         if !valid_id(value) {
             return None;
         }
+        let (id, ua, client) = if kind == "play-ios" {
+            (
+                "92",
+                IOS_PRODUCER_UA,
+                json!({"clientName":"IOS_PRODUCER","clientVersion":"0.147.945","deviceMake":"Apple","deviceModel":"iPhone16,2",
+                "userAgent":IOS_PRODUCER_UA,"osName":"iPhone","osVersion":"18.3.2.22D82"}),
+            )
+        } else {
+            (
+                "101",
+                AUDIO_UA,
+                json!({"clientName":"VISIONOS","clientVersion":"1.02","deviceMake":"Apple","deviceModel":"RealityDevice17,1",
+                "userAgent":AUDIO_UA,"osName":"visionOS","osVersion":"26.5.23O471"}),
+            )
+        };
         (
             "https://www.youtube.com",
             "player",
-            "101",
-            AUDIO_UA,
-            json!({"clientName":"VISIONOS","clientVersion":"1.02","deviceMake":"Apple","deviceModel":"RealityDevice17,1",
-            "userAgent":AUDIO_UA,"osName":"visionOS","osVersion":"26.5.23O471"}),
-            json!({"videoId":value}),
+            id,
+            ua,
+            client,
+            json!({"videoId":value,"contentCheckOk":true,"racyCheckOk":true}),
         )
     } else {
         let version = cfg["version"]
@@ -184,6 +200,13 @@ pub fn android_audio(page: &Value, preference: &str) -> Option<Value> {
     choice
 }
 
+/// The same stream, fetched with the iOS Producer client that plays Made for Kids songs.
+pub fn android_audio_ios(page: &Value, preference: &str) -> Option<Value> {
+    let mut stream = android_audio(page, preference)?;
+    stream["ua"] = IOS_PRODUCER_UA.into();
+    Some(stream)
+}
+
 fn media_url(url: &str) -> bool {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
@@ -204,12 +227,38 @@ mod tests {
         let mut page =
             json!({"playabilityStatus":{"status":"OK"},"streamingData":{"hlsManifestUrl":url}});
         assert_eq!(android_audio(&page, "auto").unwrap()["hls"], url);
+        assert_eq!(
+            android_audio_ios(&page, "auto").unwrap()["ua"],
+            IOS_PRODUCER_UA
+        );
         assert!(audio(&page, "auto").is_none());
         page["playabilityStatus"]["status"] = "LOGIN_REQUIRED".into();
         assert!(android_audio(&page, "auto").is_none());
         page["playabilityStatus"]["status"] = "OK".into();
         page["streamingData"]["hlsManifestUrl"] = "https://example.org/a".into();
         assert!(android_audio(&page, "auto").is_none());
+    }
+    #[test]
+    fn playback_requests_name_their_client() {
+        let cfg = r#"{"visitor":"visitor","language":"id","region":"ID"}"#;
+        let vision = request("play:dQw4w9WgXcQ", cfg).unwrap();
+        assert_eq!(
+            vision["body"]["context"]["client"]["clientName"],
+            "VISIONOS"
+        );
+        assert_eq!(vision["headers"]["X-YouTube-Client-Name"], "101");
+        assert_eq!(vision["body"]["contentCheckOk"], true);
+        assert_eq!(vision["body"]["racyCheckOk"], true);
+
+        let ios = request("play-ios:dQw4w9WgXcQ", cfg).unwrap();
+        assert_eq!(
+            ios["body"]["context"]["client"]["clientName"],
+            "IOS_PRODUCER"
+        );
+        assert_eq!(ios["headers"]["X-YouTube-Client-Name"], "92");
+        assert_eq!(ios["headers"]["X-YouTube-Client-Version"], "0.147.945");
+        assert_eq!(ios["headers"]["X-Goog-Visitor-Id"], "visitor");
+        assert_eq!(ios["headers"]["User-Agent"].as_str(), Some(IOS_PRODUCER_UA));
     }
     #[test]
     fn bootstrap_decodes_literals_and_never_runs_page_scripts() {

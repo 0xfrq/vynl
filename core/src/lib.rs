@@ -18,6 +18,9 @@ pub fn run(action: &str, argument: &str, body: &str) -> String {
         "android-stream" => serde_json::from_str(body)
             .ok()
             .and_then(|v: Value| player::android_audio(&v, argument)),
+        "android-stream-ios" => serde_json::from_str(body)
+            .ok()
+            .and_then(|v: Value| player::android_audio_ios(&v, argument)),
         _ => None,
     }
     .unwrap_or(Value::Null)
