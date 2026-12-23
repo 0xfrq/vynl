@@ -19,6 +19,17 @@ class CatalogTest {
         assertEquals("Song", shelf.songs.single().title)
     }
 
+    @Test fun playlistsUseEditorialArtworkAndAlbumsKeepTheirCover() {
+        val cards = CatalogPage.parse(JSONObject("""{"shelves":[{"title":"Results","items":[
+            {"title":"List","artist":"Me","art":"https://example.org/fan.jpg","browseId":"VL123","kind":"MUSIC_PAGE_TYPE_PLAYLIST"},
+            {"title":"Album","artist":"Artist","art":"https://example.org/album.jpg","browseId":"MPRE12345","kind":"MUSIC_PAGE_TYPE_ALBUM"}
+        ]}],"chips":[],"suggestions":[]}"""), false).shelves.single().entries
+        assertTrue(cards[0].playlist)
+        assertTrue(cards[0].image.startsWith("vynl:mix:"))
+        assertFalse(cards[1].playlist)
+        assertEquals("https://example.org/album.jpg", cards[1].image)
+    }
+
     @Test fun aContinuationKeepsTheOrderAndStopsOnRepeatedTokens() {
         val song = Song("12345678901", "Song", "Artist", "")
         val page = CatalogPage.tracks(listOf(song)).copy(continuation = "token")

@@ -399,6 +399,16 @@ private fun MainShell(
                         onProfile = onProfile,
                         onRefresh = onHomeReload,
                         onLoadMore = onLoadMore,
+                        onOpenLiked = { title, songs ->
+                            ui.openPlaylist(
+                                PlaylistPage(
+                                    title = title,
+                                    owner = tr("app-name"),
+                                    image = LIKED_SONGS_ART,
+                                    tracks = songs,
+                                ),
+                            )
+                        },
                     )
                 }
             }

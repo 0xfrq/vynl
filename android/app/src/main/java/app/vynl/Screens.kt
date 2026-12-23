@@ -1,6 +1,8 @@
 package app.vynl
 
+import androidx.annotation.DrawableRes
 import app.vynl.Core.tr
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,8 +49,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -61,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 sealed class LoadState<out T> {
     data object Loading : LoadState<Nothing>()
@@ -131,6 +136,13 @@ fun playCard(shelf: Shelf, card: Card, controller: PlayerController) {
     controller.play(songs, at)
 }
 
+private fun isLikedShelf(title: String): Boolean {
+    val key = title.trim().lowercase(Locale.ROOT)
+    if (key.isEmpty()) return false
+    val localized = tr("favorites").trim().lowercase(Locale.ROOT)
+    return key == localized || key == "liked songs" || key == "liked music" || key.contains("disukai")
+}
+
 @Composable
 fun HomeScreen(
     ui: UiState,
@@ -141,6 +153,7 @@ fun HomeScreen(
     onProfile: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
+    onOpenLiked: (String, List<Song>) -> Unit,
 ) {
     val colors = vcolors()
     val edge = edge()
@@ -184,7 +197,10 @@ fun HomeScreen(
                         }
                     }
                 }
-                val first = shelves.firstOrNull()
+                val firstIndex = shelves.indexOfFirst { shelf ->
+                    shelf.entries.isNotEmpty() && !(isLikedShelf(shelf.title) && shelf.songs.isNotEmpty())
+                }
+                val first = shelves.getOrNull(firstIndex)
                 if (first != null && first.entries.isNotEmpty()) {
                     item {
                         Column(Modifier.padding(horizontal = edge)) {
@@ -239,9 +255,34 @@ fun HomeScreen(
                         }
                     }
                 }
-                val rest = if (first == null) shelves else shelves.drop(1)
+                val rest = shelves.filterIndexed { index, _ -> index != firstIndex }
                 for (shelf in rest) {
                     if (shelf.entries.isEmpty()) continue
+                    val songs = shelf.songs
+                    if (isLikedShelf(shelf.title) && songs.isNotEmpty()) {
+                        item(key = "liked-title-${shelf.title}") {
+                            Column(Modifier.padding(horizontal = edge)) {
+                                SectionTitle(tr("made-for-you"), plain = true, showChevron = false)
+                            }
+                        }
+                        item(key = "liked-card-${shelf.title}") {
+                            val likedCard = Card(
+                                title = shelf.title,
+                                byline = "${songs.size} ${tr("songs").lowercase(Locale.ROOT)}",
+                                image = LIKED_SONGS_ART,
+                                target = "",
+                                track = null,
+                            )
+                            Box(Modifier.padding(horizontal = edge)) {
+                                SquareTile(
+                                    card = likedCard,
+                                    modifier = Modifier.width(tileWidth),
+                                    onClick = { onOpenLiked(shelf.title, songs) },
+                                )
+                            }
+                        }
+                        continue
+                    }
                     item(key = "title-${shelf.title}-${shelf.entries.first().title}") {
                         Column(Modifier.padding(horizontal = edge)) {
                             SectionTitle(
@@ -251,45 +292,22 @@ fun HomeScreen(
                             )
                         }
                     }
-                    val allSongs = !shelf.carousel && shelf.entries.all { it.track != null }
-                    if (allSongs) {
-                        item(key = "songs-${shelf.title}-${shelf.entries.first().title}") {
-                            val songs = shelf.songs
-                            Column(Modifier.padding(horizontal = edge)) {
-                                songs.forEachIndexed { index, song ->
-                                    SongRow(
-                                        song = song,
-                                        current = controller.state.song?.id == song.id,
-                                        playing = controller.state.playing,
-                                        favorite = song.id in controller.favorites,
-                                        showSeparator = index < songs.lastIndex,
-                                        onClick = { controller.play(songs, index) },
-                                        onMore = {
-                                            ui.sheetSong = song
-                                            ui.sheet = "options"
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        item(key = "rail-${shelf.title}-${shelf.entries.first().title}") {
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = edge),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                itemsIndexed(shelf.entries) { _, card ->
-                                    SquareTile(
-                                        card = card,
-                                        modifier = Modifier.width(tileWidth),
-                                        onClick = {
-                                            val song = card.track
-                                            if (song != null) playCard(shelf, card, controller)
-                                            else ui.openDetail(card)
-                                        },
-                                    )
-                                }
+                    item(key = "rail-${shelf.title}-${shelf.entries.first().title}") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = edge),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            itemsIndexed(shelf.entries) { _, card ->
+                                SquareTile(
+                                    card = card,
+                                    modifier = Modifier.width(tileWidth),
+                                    onClick = {
+                                        val song = card.track
+                                        if (song != null) playCard(shelf, card, controller)
+                                        else ui.openDetail(card)
+                                    },
+                                )
                             }
                         }
                     }
@@ -687,7 +705,7 @@ fun LibraryCategoryScreen(
                 }
             }
             "genres" -> {
-                val categories = categoryItems((home as? LoadState.Ready)?.value)
+                val categories = categoryItems()
                 Column(
                     Modifier
                         .weight(1f)
@@ -824,9 +842,10 @@ private fun SearchCardRow(card: Card, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (card.byline.isNotBlank()) {
+                val subtitle = if (card.playlist) tr("playlist") else card.byline
+                if (subtitle.isNotBlank()) {
                     VText(
-                        card.byline,
+                        subtitle,
                         size = 14.sp,
                         color = colors.secondary,
                         maxLines = 1,
@@ -911,48 +930,22 @@ fun ShelfBlock(
 data class CategoryItem(
     val label: String,
     val query: String,
-    val image: String,
-    val colors: List<Color>,
-)
-
-private val categoryPalettes = listOf(
-    listOf(Color(0xFFBE3547), Color(0xFF3D0E18)),
-    listOf(Color(0xFF1E5A94), Color(0xFF0B1B33)),
-    listOf(Color(0xFFD2782B), Color(0xFF3E1C07)),
-    listOf(Color(0xFF714684), Color(0xFF1D1029)),
-    listOf(Color(0xFFB64A90), Color(0xFF36112B)),
-    listOf(Color(0xFF3C8A63), Color(0xFF0C2C20)),
-    listOf(Color(0xFF496C9E), Color(0xFF111E33)),
-    listOf(Color(0xFF8C6E3A), Color(0xFF2B1F0C)),
+    @DrawableRes val imageRes: Int,
 )
 
 @Composable
-fun categoryItems(home: CatalogPage?): List<CategoryItem> {
-    val images = remember(home) {
-        home?.shelves.orEmpty().flatMap { it.entries }
-            .map { it.image }
-            .filter { it.startsWith("https://") }
-            .distinct()
-    }
-    val specs = listOf(
-        "cat-pop" to "Pop",
-        "cat-hiphop" to "Hip-Hop",
-        "cat-rnb" to "R&B",
-        "cat-indie" to "Indie Pop",
-        "cat-electronic" to "Electronic",
-        "cat-acoustic" to "Acoustic",
-        "cat-chill" to "Chill",
-        "cat-focus" to "Focus",
-    )
-    return specs.mapIndexed { index, (key, query) ->
-        CategoryItem(
-            label = tr(key),
-            query = query,
-            image = if (images.isEmpty()) "" else images[index % images.size],
-            colors = categoryPalettes[index % categoryPalettes.size],
-        )
-    }
-}
+fun categoryItems(): List<CategoryItem> = listOf(
+    CategoryItem(tr("cat-pop"), "Pop", R.drawable.vynl_art_0),
+    CategoryItem(tr("cat-ambient"), "Ambient", R.drawable.vynl_art_1),
+    CategoryItem(tr("cat-indie"), "Indie Pop", R.drawable.vynl_art_2),
+    CategoryItem(tr("cat-hiphop"), "Hip-Hop", R.drawable.vynl_art_3),
+    CategoryItem(tr("cat-rnb"), "R&B", R.drawable.vynl_art_4),
+    CategoryItem(tr("cat-acoustic"), "Acoustic", R.drawable.vynl_art_5),
+    CategoryItem(tr("cat-electronic"), "Electronic", R.drawable.vynl_art_6),
+    CategoryItem(tr("cat-late-night"), "Late Night", R.drawable.vynl_mix_4),
+    CategoryItem(tr("cat-focus"), "Focus", R.drawable.vynl_mix_5),
+    CategoryItem(tr("cat-morning"), "Easy Morning", R.drawable.vynl_mix_7),
+)
 
 @Composable
 fun CategoryGrid(
@@ -971,15 +964,12 @@ fun CategoryGrid(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onPick(item) },
                     ) {
-                        if (item.image.isNotBlank()) {
-                            Artwork(item.image, Modifier.fillMaxSize(), corner = 12.dp, side = 384)
-                        } else {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(Brush.linearGradient(item.colors)),
-                            )
-                        }
+                        Image(
+                            painter = painterResource(item.imageRes),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -1001,7 +991,7 @@ fun CategoryGrid(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
-                                .padding(start = 12.dp, end = 8.dp, bottom = 11.dp),
+                                .padding(start = 12.dp, end = 8.dp, bottom = 10.dp),
                         )
                     }
                 }
@@ -1035,7 +1025,6 @@ fun SearchScreen(
     val token = connections.session
     val version = ui.accountVersion
     val searchCache = remember(version, retry) { SearchCache() }
-    val homePage = (home as? LoadState.Ready)?.value
 
     fun submit() {
         val query = ui.searchText.trim()
@@ -1227,7 +1216,7 @@ fun SearchScreen(
         if (ui.searchSubmitted.isBlank()) {
             Column(Modifier.padding(horizontal = edge)) {
                 SectionTitle(tr("browse-categories"), plain = true, showChevron = false)
-                CategoryGrid(categoryItems(homePage)) { item ->
+                CategoryGrid(categoryItems()) { item ->
                     ui.searchText = item.query
                     ui.searchSubmitted = item.query
                 }

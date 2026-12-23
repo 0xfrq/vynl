@@ -1,6 +1,7 @@
 package app.vynl
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.provider.Settings
 import app.vynl.Core.tr
 import androidx.compose.animation.AnimatedVisibility
@@ -98,12 +99,24 @@ fun statusTop(): Dp = WindowInsets.statusBars.asPaddingValues().calculateTopPadd
 fun navigationBottom(): Dp =
     WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().coerceAtLeast(12.dp)
 
+private val GENERATED_MIXES = intArrayOf(
+    R.drawable.vynl_mix_0, R.drawable.vynl_mix_1, R.drawable.vynl_mix_2,
+    R.drawable.vynl_mix_3, R.drawable.vynl_mix_4, R.drawable.vynl_mix_5,
+    R.drawable.vynl_mix_6, R.drawable.vynl_mix_7, R.drawable.vynl_mix_8,
+)
+
 @Composable
 fun rememberCover(source: String, side: Int): State<Bitmap?> {
     val context = LocalContext.current
     return produceState<Bitmap?>(initialValue = null, source, side) {
         if (source.isBlank()) {
             value = null
+            return@produceState
+        }
+        if (source.startsWith("vynl:mix:")) {
+            val index = source.removePrefix("vynl:mix:").toIntOrNull()
+            value = index?.let(GENERATED_MIXES::getOrNull)
+                ?.let { BitmapFactory.decodeResource(context.resources, it) }
             return@produceState
         }
         value = null
@@ -445,9 +458,10 @@ fun SquareTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (card.byline.isNotBlank()) {
+        val subtitle = if (card.playlist) tr("playlist") else card.byline
+        if (subtitle.isNotBlank()) {
             VText(
-                card.byline,
+                subtitle,
                 size = 14.sp,
                 color = colors.secondary,
                 letterSpacing = (-0.25).sp,

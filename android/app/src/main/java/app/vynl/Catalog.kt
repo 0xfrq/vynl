@@ -12,6 +12,7 @@ data class Card(
 ) {
     val art get() = track ?: Song("", title, byline, image)
     val artist get() = target.startsWith("UC")
+    val playlist get() = track == null && (kind == "MUSIC_PAGE_TYPE_PLAYLIST" || target.startsWith("VL"))
 
     companion object {
         fun song(value: Song) = Card(value.title, value.artist, value.cover, "", value)
@@ -27,13 +28,24 @@ data class Card(
                 target.matches(Regex("[a-zA-Z0-9_-]{3,256}")) -> Card(title, byline, image, target, null)
                 else -> return null
             }
-            return card.copy(
+            val detailed = card.copy(
                 kind = item.optString("kind"), artistId = item.optString("artistId"),
                 artistKind = item.optString("artistKind"), albumId = item.optString("albumId"),
                 popularity = item.optString("popularity"), topResult = item.optBoolean("topResult"),
             )
+            return if (detailed.playlist) {
+                detailed.copy(image = editorialMixCover(detailed.target.ifBlank { detailed.title }))
+            } else detailed
         }
     }
+}
+
+const val LIKED_SONGS_ART = "vynl:mix:2"
+private val EDITORIAL_MIXES = intArrayOf(0, 1, 3, 4, 5, 6, 7, 8)
+
+internal fun editorialMixCover(seed: String): String {
+    val index = EDITORIAL_MIXES[Math.floorMod(seed.hashCode(), EDITORIAL_MIXES.size)]
+    return "vynl:mix:$index"
 }
 
 data class Chip(val title: String, val params: String, val selected: Boolean)
