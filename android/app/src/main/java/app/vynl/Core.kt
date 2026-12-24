@@ -22,20 +22,77 @@ object Core {
     fun tr(key: String): String = strings.getString(key)
 }
 
-data class Song(val id: String, val title: String, val artist: String, val art: String) {
+data class Song(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val art: String,
+    val kind: String = "",
+) {
     val local get() = id.startsWith("content://")
     val cover get() = art.ifBlank {
         if (!local && id.matches(Regex("[A-Za-z0-9_-]{11}"))) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
     }
     fun json(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist).put("art", art)
+        .put("kind", kind)
     companion object {
+        fun parse(obj: JSONObject) = Song(
+            obj.getString("id"), obj.getString("title"), obj.optString("artist"), obj.optString("art"),
+            obj.optString("kind"),
+        )
         fun list(text: String): List<Song> {
             val array = JSONArray(text)
-            return List(array.length()) { i ->
-                val obj = array.getJSONObject(i)
-                Song(obj.getString("id"), obj.getString("title"), obj.optString("artist"), obj.optString("art"))
+            return List(array.length()) { i -> parse(array.getJSONObject(i)) }
+        }
+    }
+}
+
+data class SavedAlbum(
+    val target: String,
+    val title: String,
+    val artist: String,
+    val image: String,
+    val kind: String = "",
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("target", target).put("title", title).put("artist", artist).put("image", image).put("kind", kind)
+
+    companion object {
+        fun list(text: String): List<SavedAlbum> {
+            val array = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val target = item.optString("target")
+                val title = item.optString("title")
+                if (target.isBlank() || title.isBlank()) null else SavedAlbum(
+                    target, title, item.optString("artist"), item.optString("image"), item.optString("kind"),
+                )
             }
         }
+    }
+}
+
+data class FollowedArtist(val target: String, val title: String, val image: String) {
+    fun json(): JSONObject = JSONObject().put("target", target).put("title", title).put("image", image)
+
+    companion object {
+        fun list(text: String): List<FollowedArtist> {
+            val array = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val target = item.optString("target")
+                val title = item.optString("title")
+                if (target.isBlank() || title.isBlank()) null
+                else FollowedArtist(target, title, item.optString("image"))
+            }
+        }
+    }
+}
+
+private fun storedStrings(text: String): List<String> {
+    val array = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
+    return (0 until array.length()).mapNotNull { index ->
+        array.optString(index).takeIf { it.isNotBlank() }
     }
 }
 
@@ -65,6 +122,76 @@ class Library(context: Context) {
         val old = songs("favorites")
         if (old.any { it.id == song.id }) save("favorites", old.filterNot { it.id == song.id })
         else save("favorites", listOf(song) + old)
+    }
+
+    fun savedAlbums(): List<SavedAlbum> = SavedAlbum.list(store.getString("saved-albums", "[]") ?: "[]")
+
+    fun isAlbumSaved(target: String): Boolean = savedAlbums().any { it.target == target }
+
+    fun toggleAlbum(album: SavedAlbum): Boolean {
+        val old = savedAlbums()
+        val add = old.none { it.target == album.target }
+        val next = if (add) listOf(album) + old else old.filterNot { it.target == album.target }
+        val array = JSONArray()
+        next.forEach { array.put(it.json()) }
+        store.edit().putString("saved-albums", array.toString()).apply()
+        return add
+    }
+
+    fun followedArtists(): List<FollowedArtist> =
+        FollowedArtist.list(store.getString("followed-artists", "[]") ?: "[]")
+
+    fun isArtistFollowed(target: String): Boolean = followedArtists().any { it.target == target }
+
+    fun toggleArtist(artist: FollowedArtist): Boolean {
+        val old = followedArtists()
+        val add = old.none { it.target == artist.target }
+        val next = if (add) listOf(artist) + old else old.filterNot { it.target == artist.target }
+        val array = JSONArray()
+        next.forEach { array.put(it.json()) }
+        store.edit().putString("followed-artists", array.toString()).apply()
+        return add
+    }
+
+    fun cachedGenres(seed: String): List<String> {
+        if (seed.isBlank() || store.getString("genre-seed", "") != seed) return emptyList()
+        return storedStrings(store.getString("genre-names", "[]") ?: "[]")
+    }
+
+    fun saveGenres(seed: String, names: List<String>) {
+        val array = JSONArray()
+        names.forEach { array.put(it) }
+        store.edit().putString("genre-seed", seed).putString("genre-names", array.toString()).apply()
+    }
+
+    fun audioVersion(id: String): Song? {
+        val versions = runCatching { JSONObject(store.getString("audio-versions", "{}") ?: "{}") }.getOrNull()
+            ?: return null
+        val item = versions.optJSONObject(id) ?: return null
+        return runCatching { Song.parse(item) }.getOrNull()
+    }
+
+    fun saveAudioVersion(id: String, song: Song) {
+        val versions = runCatching { JSONObject(store.getString("audio-versions", "{}") ?: "{}") }.getOrNull()
+            ?: JSONObject()
+        versions.put(id, song.json())
+        store.edit().putString("audio-versions", versions.toString()).apply()
+    }
+
+    fun replaceSong(from: Song, to: Song) {
+        if (from.id == to.id && from == to) return
+        for (key in listOf("history", "favorites")) {
+            val old = songs(key)
+            if (old.none { it.id == from.id }) continue
+            save(key, old.map { if (it.id == from.id) to else it }.distinctBy { it.id })
+        }
+        val counts = JSONObject(store.getString("play-counts", "{}") ?: "{}")
+        if (counts.has(from.id)) {
+            val count = (counts.optInt(from.id).coerceIn(0, 10000) + counts.optInt(to.id)).coerceAtMost(10000)
+            counts.remove(from.id)
+            counts.put(to.id, count)
+            store.edit().putString("play-counts", counts.toString()).apply()
+        }
     }
 }
 

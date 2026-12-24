@@ -73,6 +73,7 @@ class PlaylistSync(private val accounts: Accounts) {
             googlePages("playlists?part=snippet&mine=true").map { item ->
                 val meta = item.getJSONObject("snippet")
                 Card(meta.getString("title"), owner, meta.cover(), "owned-" + item.getString("id"), null)
+                    .withEditorialCover()
             }
         }
         val likes = runCatching {

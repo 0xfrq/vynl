@@ -88,7 +88,19 @@ fn track(row: &Value) -> Option<Value> {
         })
         .unwrap_or("");
     let art = artwork(row);
-    Some(json!({"id":id,"title": title,"artist":artist,"art":art}))
+    let kind = [
+        &row["onTap"],
+        &row["navigationEndpoint"],
+        &col(0)["runs"][0]["navigationEndpoint"],
+    ]
+    .into_iter()
+    .find_map(video_kind)
+    .unwrap_or("");
+    let mut song = json!({"id":id,"title": title,"artist":artist,"art":art});
+    if !kind.is_empty() {
+        song["kind"] = kind.into();
+    }
+    Some(song)
 }
 
 fn artwork(row: &Value) -> &str {
@@ -369,7 +381,16 @@ pub fn sections(page: Value) -> Value {
         })
         .take(7)
         .collect();
-    json!({"chips":chips,"shelves":shelves,"continuation":more.unwrap_or(""),"signed":signed,"suggestions":suggestions})
+    let header = [
+        &root["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0]["musicResponsiveHeaderRenderer"],
+        &root["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0]["musicDetailHeaderRenderer"],
+        &root["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0]["musicResponsiveHeaderRenderer"],
+        &root["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"][0]["musicDetailHeaderRenderer"],
+    ].into_iter().find(|h| h.is_object());
+    let artist = header
+        .map(|h| text(&h["straplineTextOne"]))
+        .unwrap_or_default();
+    json!({"chips":chips,"shelves":shelves,"continuation":more.unwrap_or(""),"signed":signed,"suggestions":suggestions,"artist":artist})
 }
 
 #[cfg(test)]
@@ -383,7 +404,9 @@ mod tests {
             "onTap":{"watchEndpoint":{"videoId":"nx6EPle_ZrE","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}},
             "contents":[{"musicResponsiveListItemRenderer":{"title":{"simpleText":"Reupload"},"playlistItemData":{"videoId":"12345678901"},"navigationEndpoint":{"watchEndpoint":{"videoId":"12345678901","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_UGC"}}}}}}]
         });
-        let result = sections(json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicCardShelfRenderer":lead}]}}}}]}}}));
+        let result = sections(
+            json!({"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{"musicCardShelfRenderer":lead}]}}}}]}}}),
+        );
         let entries = &result["shelves"][0]["items"];
         assert_eq!(entries[0]["title"], "Glimpse of Us");
         assert_eq!(entries[0]["artist"], "Joji");
@@ -423,11 +446,24 @@ mod tests {
         assert!(crate::player::request("collection:../path", "{}").is_none());
     }
     #[test]
+    fn keeps_the_album_header_artist_and_builds_discography_requests() {
+        let page = sections(json!({"contents":{"twoColumnBrowseResultsRenderer":{
+            "tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[{
+                "musicResponsiveHeaderRenderer":{"straplineTextOne":{"runs":[{"text":"Joji"}]}}
+            }]}}}}],
+            "secondaryContents":{"sectionListRenderer":{"contents":[]}}
+        }}}));
+        assert_eq!(page["artist"], "Joji");
+        let discography = crate::player::request("discography:MPADUCartist", "{}").unwrap();
+        assert_eq!(discography["body"]["params"], "ggMIegYIARoCAQI%3D");
+    }
+    #[test]
     fn keeps_shelf_order_and_skips_albums_duplicates_and_bad_ids() {
         let song = json!({"musicResponsiveListItemRenderer":{
             "playlistItemData":{"videoId":"12345678901"},
             "flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"夏"}]}}},
                 {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song"},{"text":"Rae","navigationEndpoint":{"browseEndpoint":{"browseId":"UC1"}}}]}}}],
+            "onTap":{"watchEndpoint":{"watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_ATV"}}}},
             "thumbnail":{"musicThumbnailRenderer":{"thumbnail":{"thumbnails":[{"url":"https://example.org/s","width":60},{"url":"https://example.org/m","width":300}]}}}
         }});
         let items = tracks(
@@ -437,7 +473,7 @@ mod tests {
         );
         assert_eq!(
             items[0],
-            json!({"id":"12345678901","title":"夏","artist":"Rae","art":"https://example.org/m"})
+            json!({"id":"12345678901","title":"夏","artist":"Rae","art":"https://example.org/m","kind":"MUSIC_VIDEO_TYPE_ATV"})
         );
         assert_eq!(items[1]["title"], "Two");
         assert_eq!(items.as_array().unwrap().len(), 2);

@@ -30,6 +30,15 @@ class CatalogTest {
         assertEquals("https://example.org/album.jpg", cards[1].image)
     }
 
+    @Test fun songKindsSurviveStorageAndCards() {
+        val song = Song("12345678901", "Song", "Artist", "", "MUSIC_VIDEO_TYPE_ATV")
+        assertEquals(song, Song.list("[${song.json()}]").single())
+        val page = CatalogPage.parse(JSONObject("""{"shelves":[{"title":"Songs","items":[
+            {"title":"Song","id":"12345678901","artist":"Artist","art":"","kind":"MUSIC_VIDEO_TYPE_ATV"}
+        ]}],"chips":[],"suggestions":[]}"""), false)
+        assertEquals("MUSIC_VIDEO_TYPE_ATV", page.shelves.single().entries.single().track?.kind)
+    }
+
     @Test fun aContinuationKeepsTheOrderAndStopsOnRepeatedTokens() {
         val song = Song("12345678901", "Song", "Artist", "")
         val page = CatalogPage.tracks(listOf(song)).copy(continuation = "token")

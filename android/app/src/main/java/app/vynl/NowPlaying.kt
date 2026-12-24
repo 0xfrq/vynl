@@ -87,6 +87,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -116,6 +117,7 @@ fun NowPlaying(
     onCollapse: () -> Unit,
     onVerticalDrag: (Float) -> Unit,
     onVerticalDragEnd: (Boolean) -> Unit,
+    onStartRadio: (Song) -> Unit,
 ) {
     val state = controller.state
     val song = state.song ?: return
@@ -314,6 +316,7 @@ fun NowPlaying(
                         "queue" -> QueueBody(
                             ui = ui,
                             controller = controller,
+                            onStartRadio = onStartRadio,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -517,6 +520,29 @@ private fun PlayerControls(
 }
 
 @Composable
+private fun QualityBadge(quality: AudioQuality?) {
+    val label = when (quality) {
+        AudioQuality.High -> tr("quality-high")
+        AudioQuality.DataSaver -> tr("quality-saver")
+        AudioQuality.Local -> tr("quality-local")
+        null -> return
+    }
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(40.dp))
+            .background(Color(0x1FFFFFFF))
+            .border(0.5.dp, Color(0x36FFFFFF), RoundedCornerShape(40.dp))
+            .semantics { contentDescription = label }
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        VIcon("wave", 11.dp, Color(0xCEFFFFFF))
+        VText(label, size = 10.5.sp, weight = 620, color = Color(0xE2FFFFFF), letterSpacing = (-0.05).sp)
+    }
+}
+
+@Composable
 private fun SeekBlock(controller: PlayerController) {
     var scrub by remember { mutableStateOf<Float?>(null) }
     val position = controller.position
@@ -540,15 +566,25 @@ private fun SeekBlock(controller: PlayerController) {
             Modifier
                 .fillMaxWidth()
                 .padding(top = 0.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            VText(clock(value), size = 12.sp, weight = 560, color = Color(0xBBFFFFFF), letterSpacing = 0.sp)
+            VText(
+                clock(value),
+                size = 12.sp,
+                weight = 560,
+                color = Color(0xBBFFFFFF),
+                letterSpacing = 0.sp,
+                modifier = Modifier.weight(1f),
+            )
+            QualityBadge(controller.state.quality)
             VText(
                 "−" + clock(ceil((max - value).coerceAtLeast(0f))),
                 size = 12.sp,
                 weight = 560,
                 color = Color(0xBBFFFFFF),
                 letterSpacing = 0.sp,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -727,6 +763,7 @@ private fun PlayerTab(
 private fun QueueBody(
     ui: UiState,
     controller: PlayerController,
+    onStartRadio: (Song) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state = controller.state
@@ -756,7 +793,15 @@ private fun QueueBody(
             ) {
                 controller.cycleRepeat()
             }
-            QueueMode(icon = "infinity", active = false, enabled = false, modifier = Modifier.weight(1f)) {}
+            QueueMode(
+                icon = "infinity",
+                active = false,
+                enabled = state.song?.local == false,
+                label = tr("radio"),
+                modifier = Modifier.weight(1f),
+            ) {
+                state.song?.let(onStartRadio)
+            }
             QueueMode(icon = "mix", active = false, enabled = false, modifier = Modifier.weight(1f)) {}
         }
         LazyColumn(
@@ -773,17 +818,34 @@ private fun QueueBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     VText(tr("queue"), size = 17.sp, weight = 620, color = playerWhite, letterSpacing = (-0.28).sp)
-                    if (upcoming.isNotEmpty()) {
-                        VText(
-                            tr("clear"),
-                            size = 15.sp,
-                            weight = 560,
-                            color = Color(0xC9FFFFFF),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { controller.clearUpcoming() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (state.song?.local == false) {
+                            VText(
+                                tr("radio"),
+                                size = 15.sp,
+                                weight = 560,
+                                color = Color(0xC9FFFFFF),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { state.song?.let(onStartRadio) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
+                        if (upcoming.isNotEmpty()) {
+                            VText(
+                                tr("clear"),
+                                size = 15.sp,
+                                weight = 560,
+                                color = Color(0xC9FFFFFF),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { controller.clearUpcoming() }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -877,6 +939,7 @@ private fun QueueMode(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     superscript: String? = null,
+    label: String? = null,
     onClick: () -> Unit,
 ) {
     Box(
@@ -884,6 +947,7 @@ private fun QueueMode(
             .height(40.dp)
             .clip(RoundedCornerShape(45.dp))
             .background(if (active) Color(0xCAFFFFFF) else Color(0x2AFFFFFF))
+            .semantics { if (label != null) contentDescription = label }
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

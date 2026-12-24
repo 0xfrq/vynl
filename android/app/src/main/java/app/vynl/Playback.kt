@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 
+enum class AudioQuality { Local, DataSaver, High }
+
 class Playback : Service() {
     inner class Link : Binder() { val service get() = this@Playback }
     override fun onBind(intent: Intent) = Link()
@@ -77,6 +79,7 @@ class Playback : Service() {
     val position get() = player?.currentPosition?.toInt() ?: 0
     val duration get() = player?.duration?.coerceAtLeast(0)?.toInt() ?: 0
     val buffered get() = player?.bufferedPosition?.toInt() ?: 0
+    val quality: AudioQuality? get() = current?.quality
     private var original: List<Song>? = null
     var shuffle = false
         set(value) {
@@ -138,7 +141,9 @@ class Playback : Service() {
             queue = if (shuffle) songs.take(at + 1) + songs.drop(at + 1).shuffled() else songs
         }
         val old = current
-        current = prepared ?: Slot(track, library.saver)
+        val slot = prepared ?: Slot(track, library.saver)
+        slot.at = at
+        current = slot
         old?.decoder?.pause()
         handler.removeCallbacks(expire)
         handler.removeCallbacks(preload)
@@ -157,8 +162,14 @@ class Playback : Service() {
         old?.release()
     }
 
-    private inner class Slot(val song: Song, val saver: Boolean) : Player.Listener {
+    private inner class Slot(var song: Song, val saver: Boolean) : Player.Listener {
         var decoder: ExoPlayer? = null
+        var at: Int = -1
+        var quality: AudioQuality = when {
+            song.local -> AudioQuality.Local
+            saver -> AudioQuality.DataSaver
+            else -> AudioQuality.High
+        }
         private var retried = false
         private var recorded = false
         private var stream: JSONObject? = null
@@ -166,8 +177,47 @@ class Playback : Service() {
         private var triedDirect = false
         private var resumeMs = 0L
         private var usingHls = false
+
         fun load() {
             if (song.local) return prepare(song.id, null)
+            val resolution = runCatching { AudioResolution.resolve(song, library) }.getOrNull()
+                ?: return fetch()
+            if (resolution.isDone) {
+                val resolved = resolution.getNow(song)
+                if (resolved == song) fetch()
+                else handler.post {
+                    if (this !== current && this !== next) return@post
+                    applyResolved(resolved)
+                    fetch()
+                }
+            } else {
+                resolution.whenComplete { resolved, _ ->
+                    handler.post {
+                        if (this !== current && this !== next) return@post
+                        if (resolved != null) applyResolved(resolved)
+                        fetch()
+                    }
+                }
+            }
+        }
+
+        private fun applyResolved(resolved: Song) {
+            if (resolved == song) return
+            val previous = song
+            song = resolved
+            library.replaceSong(previous, resolved)
+            Covers.prepare(this@Playback, resolved, saver)
+            val position = at
+            if (position in queue.indices && queue[position].id == previous.id) {
+                queue = queue.toMutableList().also { it[position] = resolved }
+                original = original?.map { if (it.id == previous.id) resolved else it }
+                queueChanged()
+            } else if (this === current) {
+                changed?.invoke()
+            }
+        }
+
+        private fun fetch() {
             Music.stream(song, saver, retried).whenComplete { stream, error ->
                 handler.post {
                     if (this !== current && this !== next) return@post
@@ -184,6 +234,22 @@ class Playback : Service() {
             }
         }
 
+        private fun updateQuality(hls: Boolean) {
+            val itag = stream?.optString("itag").orEmpty()
+            val next = when {
+                song.local -> AudioQuality.Local
+                hls -> if (saver) AudioQuality.DataSaver else AudioQuality.High
+                itag == "139" -> AudioQuality.DataSaver
+                itag == "140" -> AudioQuality.High
+                saver -> AudioQuality.DataSaver
+                else -> AudioQuality.High
+            }
+            if (quality != next) {
+                quality = next
+                if (this === current) changed?.invoke()
+            }
+        }
+
         private fun chooseFormat(preferHls: Boolean) {
             val data = stream ?: return broken("unavailable")
             val direct = !triedDirect && data.has("url")
@@ -193,11 +259,15 @@ class Playback : Service() {
                     handler.post {
                         if (this !== current && this !== next) return@post
                         if (url == null) chooseFormat(false)
-                        else prepare(url, data.getString("ua"), hls = true)
+                        else {
+                            updateQuality(hls = true)
+                            prepare(url, data.getString("ua"), hls = true)
+                        }
                     }
                 }
             } else if (direct) {
                 triedDirect = true
+                updateQuality(hls = false)
                 prepare(data.getString("url"), data.getString("ua"))
             } else broken("unavailable")
         }
@@ -288,17 +358,28 @@ class Playback : Service() {
     }
 
     private fun prime() {
-        val candidate = when {
+        val candidateAt = when {
             !active || !wanted || repeatMode == 1 -> null
-            index < queue.lastIndex -> queue[index + 1]
-            repeatMode == 2 || shuffle -> queue.firstOrNull()
+            index < queue.lastIndex -> index + 1
+            repeatMode == 2 || shuffle -> 0
             else -> null
         }
-        if (next?.song == candidate && next?.saver == library.saver) return
+        val candidate = candidateAt?.let { queue.getOrNull(it) }
+        if (candidate == null) {
+            if (next != null) {
+                next?.release()
+                next = null
+            }
+            return
+        }
+        if (next?.song == candidate && next?.saver == library.saver) {
+            next?.at = candidateAt
+            return
+        }
         next?.release()
         next = null
-        if (candidate == null || !playing || queue.size < 2 || (!candidate.local && library.saver)) return
-        next = Slot(candidate, library.saver)
+        if (!playing || queue.size < 2 || (!candidate.local && library.saver)) return
+        next = Slot(candidate, library.saver).also { it.at = candidateAt }
         next?.load()
         Covers.prepare(this, candidate, library.saver)
     }

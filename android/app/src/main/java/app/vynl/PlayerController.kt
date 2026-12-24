@@ -14,6 +14,7 @@ data class PlayerUiState(
     val shuffle: Boolean = false,
     val repeatMode: Int = 0,
     val timerActive: Boolean = false,
+    val quality: AudioQuality? = null,
 )
 
 class PlayerController(private val library: Library) {
@@ -57,6 +58,7 @@ class PlayerController(private val library: Library) {
             shuffle = playback.shuffle,
             repeatMode = playback.repeatMode,
             timerActive = playback.timerActive,
+            quality = playback.quality,
         )
         if (next != state) state = next
         if (playback.duration != duration) duration = playback.duration

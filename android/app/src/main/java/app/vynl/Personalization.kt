@@ -8,6 +8,7 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 private fun artistKey(value: String) = value.removeSuffix(" - Topic").trim().lowercase(Locale.ROOT)
 
@@ -120,4 +121,137 @@ suspend fun personalizedReleases(artists: List<String>, token: String?): List<Ca
             }.getOrNull()
         }
     }.mapNotNull { it.await() }.distinctBy { it.target }
+}
+
+internal fun newReleaseArtists(
+    taste: ListeningTaste,
+    followed: List<FollowedArtist>,
+    saved: List<SavedAlbum>,
+): List<String> = (taste.preferredArtists + followed.map { it.title } + saved.map { it.artist })
+    .filter { it.isNotBlank() }
+    .distinctBy(::artistKey)
+    .take(8)
+
+private val ITUNES_TO_YTM = mapOf(
+    "Pop" to "Pop",
+    "Hip-Hop/Rap" to "Hip-Hop",
+    "R&B/Soul" to "R&B",
+    "Alternative" to "Indie",
+    "Dance" to "Electronic",
+    "Electronic" to "Electronic",
+    "Rock" to "Rock",
+    "Jazz" to "Jazz",
+    "Latin" to "Latin",
+    "Metal" to "Metal",
+    "Classical" to "Classical",
+    "Blues" to "Blues",
+    "Country" to "Country",
+    "K-Pop" to "K-Pop",
+    "Dangdut" to "Dangdut",
+    "Reggae" to "Reggae",
+)
+
+private val YTM_GENRES = mapOf(
+    "Pop" to "ggMPOg1uX1E5RDhrSXU2WFlQ",
+    "Hip-Hop" to "ggMPOg1uX2E4aVJuU05GOVQ0",
+    "R&B" to "ggMPOg1uX2JxQ2hxc2J5UFhR",
+    "Indie" to "ggMPOg1uX21NWWpBbU01SDgy",
+    "Electronic" to "ggMPOg1uX1NPTld3SDN3WGs4",
+    "Rock" to "ggMPOg1uXzJKTm5jUEZ5Uzlu",
+    "Jazz" to "ggMPOg1uX3lPcDFRaE9wM1BS",
+    "Latin" to "ggMPOg1uX29wWTRjMHV1dWN5",
+    "Metal" to "ggMPOg1uXzdlSXhKZ0hMV1Z4",
+    "Classical" to "ggMPOg1uX1N4VmduTmdUR3dm",
+    "Blues" to "ggMPOg1uX2NXUkgxdW0zUHJp",
+    "Country" to "ggMPOg1uX1RXcFlyZEpRb1d3",
+    "K-Pop" to "ggMPOg1uX0JrbjBDOFFPSzJW",
+    "Dangdut" to "ggMPOg1uX2wyOFBacVIxMGxI",
+    "Reggae" to "ggMPOg1uX1JUc2lFcDFuUUth",
+)
+
+private fun genreSeed(artists: List<String>) = artists.map(::artistKey).filter { it.isNotBlank() }
+    .distinct().sorted().joinToString("|")
+
+private fun itunesGenres(artist: String): List<String> {
+    val url = Uri.parse("https://itunes.apple.com/search").buildUpon()
+        .appendQueryParameter("term", artist)
+        .appendQueryParameter("entity", "album")
+        .appendQueryParameter("attribute", "artistTerm")
+        .appendQueryParameter("country", "US")
+        .appendQueryParameter("limit", "40").build().toString()
+    val results = JSONObject(String(Music.fetch(url, limit = 1_000_000))).getJSONArray("results")
+    return (0 until results.length()).mapNotNull { index ->
+        val item = results.optJSONObject(index) ?: return@mapNotNull null
+        if (artistKey(item.optString("artistName")) != artistKey(artist)) return@mapNotNull null
+        item.optString("primaryGenreName").takeIf { it.isNotBlank() }
+    }
+}
+
+suspend fun preferredGenres(library: Library, artists: List<String>): List<String> {
+    val seeds = artists.filter { it.isNotBlank() }.distinctBy(::artistKey).take(4)
+    if (seeds.isEmpty()) return emptyList()
+    val seed = genreSeed(seeds)
+    val cached = library.cachedGenres(seed)
+    if (cached.isNotEmpty()) return cached
+    return withContext(Dispatchers.IO) {
+        val counts = mutableMapOf<String, Int>()
+        seeds.forEach { artist ->
+            runCatching { itunesGenres(artist) }.getOrDefault(emptyList()).forEach { raw ->
+                val canonical = ITUNES_TO_YTM[raw] ?: return@forEach
+                counts[canonical] = (counts[canonical] ?: 0) + 1
+            }
+        }
+        val genres = counts.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key },
+        ).map { it.key }.take(2)
+        if (genres.isNotEmpty()) library.saveGenres(seed, genres)
+        genres
+    }
+}
+
+private suspend fun genreShelves(labels: List<String>): List<Shelf> = coroutineScope {
+    labels.map { label ->
+        async(Dispatchers.IO) {
+            val params = YTM_GENRES[label] ?: return@async null
+            val page = runCatching { Music.catalog("genre:$params") }.getOrNull()
+                ?: return@async null
+            val cards = officialGenreCards(page)
+            if (cards.isEmpty()) null else Shelf("$label ${tr("mix")}", cards.take(14), carousel = true)
+        }
+    }.map { it.await() }.filterNotNull()
+}
+
+suspend fun homeFeed(
+    connections: Connections,
+    taste: ListeningTaste,
+    followed: List<FollowedArtist>,
+    saved: List<SavedAlbum>,
+    library: Library,
+): CatalogPage {
+    val account = if (connections.session != null) {
+        withContext(Dispatchers.IO) { runCatching { connections.accountHome() }.getOrNull() }
+    } else null
+    val favorites = library.songs("favorites")
+    val accountLikes = account?.shelves?.firstOrNull { it.title.equals(tr("favorites"), ignoreCase = true) }
+    val accountPlaylists = account?.shelves?.firstOrNull {
+        it.title.equals(tr("your-playlists"), ignoreCase = true)
+    }
+    val artists = taste.preferredArtists + followed.map { it.title } + saved.map { it.artist }
+    val genres = preferredGenres(library, artists)
+    val mixes = if (genres.isNotEmpty()) genreShelves(genres) else emptyList()
+    val radio = if (taste.seeds.isNotEmpty()) relatedMusic(taste.seeds) else emptyList()
+    val base = buildList {
+        if (favorites.isNotEmpty()) {
+            add(Shelf(tr("favorites"), favorites.map(Card::song), carousel = true))
+        } else if (accountLikes != null) {
+            add(accountLikes)
+        }
+        if (accountPlaylists != null) add(accountPlaylists)
+        if (saved.isNotEmpty()) add(Shelf(tr("saved-albums"), saved.map { it.toCard() }, carousel = true))
+        if (followed.isNotEmpty()) {
+            add(Shelf(tr("followed-artists"), followed.map { it.toCard() }, carousel = true))
+        }
+        addAll(mixes)
+    }
+    return personalizeHome(CatalogPage(base), taste, radio)
 }

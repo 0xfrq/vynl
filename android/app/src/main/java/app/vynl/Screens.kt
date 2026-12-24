@@ -73,24 +73,6 @@ sealed class LoadState<out T> {
     data class Failed(val message: String) : LoadState<Nothing>()
 }
 
-suspend fun loadHomeFeed(connections: Connections): CatalogPage = withContext(Dispatchers.IO) {
-    val token = connections.session
-    if (token != null) {
-        val signed = runCatching { Music.catalog("home:", token) }.getOrNull()
-        if (signed?.signed == true) return@withContext signed
-        val personal = runCatching { connections.accountHome() }.getOrNull()
-        if (personal != null && personal.shelves.isNotEmpty()) return@withContext personal
-        if (signed != null) return@withContext signed
-    }
-    Music.catalog("home:")
-}
-
-suspend fun loadNewFeed(connections: Connections): CatalogPage = withContext(Dispatchers.IO) {
-    val token = connections.session
-    runCatching { Music.catalog("collection:FEmusic_new_releases_albums", token) }.getOrNull()
-        ?: Music.catalog("collection:FEmusic_new_releases_albums")
-}
-
 @Composable
 fun LoadingBlock() {
     Box(
@@ -143,6 +125,45 @@ private fun isLikedShelf(title: String): Boolean {
     return key == localized || key == "liked songs" || key == "liked music" || key.contains("disukai")
 }
 
+private fun artistNameKey(value: String): String =
+    value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+private suspend fun resolveArtist(name: String, token: String?): Card {
+    val queries = listOf(
+        name,
+        name.trim { !it.isLetterOrDigit() && !it.isWhitespace() },
+        name.filter { it.isLetterOrDigit() || it.isWhitespace() }.replace(Regex("""\s+"""), " ").trim(),
+    ).filter { it.isNotBlank() }.distinct()
+    val wanted = artistNameKey(name)
+    val parts = name.split(" & ", ", ", " feat. ").map(::artistNameKey).filter { it.isNotBlank() }
+    for (query in queries) {
+        val candidates = withContext(Dispatchers.IO) {
+            runCatching {
+                Music.catalog("lookup:artists:$query", token).shelves.flatMap { it.entries }.filter { it.artist }
+            }.getOrDefault(emptyList())
+        }
+        candidates.firstOrNull { it.title.equals(name, ignoreCase = true) }?.let { return it }
+        candidates.firstOrNull { artistNameKey(it.title) == wanted }?.let { return it }
+        candidates.firstOrNull { candidate -> parts.any { it == artistNameKey(candidate.title) } }?.let { return it }
+    }
+    error(tr("empty"))
+}
+
+private suspend fun CatalogPage.withAllArtistAlbums(artistId: String): CatalogPage {
+    if (!artistId.startsWith("UC")) return this
+    val full = withContext(Dispatchers.IO) {
+        runCatching { Music.catalog("discography:MPAD$artistId") }.getOrNull()
+    } ?: return this
+    val albums = full.shelves.flatMap { it.entries }.filter { it.isAlbumCard() }.distinctBy { it.target }
+    if (albums.isEmpty()) return this
+    val titles = setOf("albums", "album", tr("albums").lowercase(Locale.ROOT))
+    val index = shelves.indexOfFirst { it.title.trim().lowercase(Locale.ROOT) in titles }
+    val shelf = if (index >= 0) shelves[index].copy(entries = albums)
+    else Shelf(tr("albums"), albums, carousel = true)
+    val next = if (index >= 0) shelves.toMutableList().also { it[index] = shelf } else shelves + shelf
+    return copy(shelves = next)
+}
+
 @Composable
 fun HomeScreen(
     ui: UiState,
@@ -152,7 +173,6 @@ fun HomeScreen(
     library: Library,
     onProfile: () -> Unit,
     onRefresh: () -> Unit,
-    onLoadMore: () -> Unit,
     onOpenLiked: (String, List<Song>) -> Unit,
 ) {
     val colors = vcolors()
@@ -312,27 +332,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (page.continuation.isNotBlank()) {
-                    item {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = 24.dp, bottom = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            VText(
-                                tr("load-more"),
-                                size = 16.sp,
-                                weight = 600,
-                                color = colors.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .clickable(onClick = onLoadMore)
-                                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                            )
-                        }
-                    }
-                }
+
             }
         }
     }
@@ -341,13 +341,11 @@ fun HomeScreen(
 @Composable
 fun NewScreen(
     ui: UiState,
-    newReleases: LoadState<CatalogPage>,
     artistReleases: List<Card>,
     releaseLoading: Boolean,
     controller: PlayerController,
     connections: Connections,
     onProfile: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     val edge = edge()
     val scope = rememberCoroutineScope()
@@ -355,8 +353,9 @@ fun NewScreen(
         scope.launch {
             val songs = withContext(Dispatchers.IO) {
                 runCatching {
-                    Music.catalog("collection:${card.target}", connections.session)
-                        .albumArt(card.image).shelves.flatMap { it.songs }.distinctBy { it.id }
+                    val page = Music.catalog("collection:${card.target}", connections.session)
+                    val artist = page.artist.ifBlank { card.albumArtistName() }
+                    page.albumArt(card.image).withArtist(artist).shelves.flatMap { it.songs }.distinctBy { it.id }
                 }.getOrDefault(emptyList())
             }
             if (songs.isEmpty()) ui.openDetail(card) else controller.play(songs, 0)
@@ -366,9 +365,6 @@ fun NewScreen(
     val featureWidth = available * 0.682f
     val top = statusTop() + 17.dp
     val bottom = 154.dp + navigationBottom()
-    val catalog = (newReleases as? LoadState.Ready)?.value?.shelves.orEmpty().flatMap { it.entries }
-    val personalTargets = artistReleases.map { it.target }.toSet()
-    val other = catalog.filterNot { it.target in personalTargets }.take(16)
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -411,26 +407,15 @@ fun NewScreen(
                     LoadingBlock()
                 }
             }
-        }
-        when {
-            other.isNotEmpty() -> {
-                item {
-                    Column(Modifier.padding(horizontal = edge)) {
-                        SectionTitle(tr("new-releases"), plain = true, showChevron = false)
-                    }
-                }
-                item {
-                    Box(Modifier.padding(horizontal = edge)) {
-                        TileGrid(cards = other) { card ->
-                            val song = card.track
-                            if (song == null) ui.openDetail(card) else controller.play(listOf(song), 0)
-                        }
-                    }
-                }
-            }
-            newReleases is LoadState.Loading && artistReleases.isEmpty() -> item { LoadingBlock() }
-            newReleases is LoadState.Failed && artistReleases.isEmpty() -> item {
-                Box(Modifier.padding(horizontal = edge)) { ErrorBlock(onRefresh) }
+        } else {
+            item {
+                EmptyState(
+                    title = tr("new-empty-title"),
+                    body = tr("new-empty"),
+                    actionLabel = tr("search-music"),
+                    onAction = { ui.openTab("search") },
+                    modifier = Modifier.padding(horizontal = edge),
+                )
             }
         }
     }
@@ -547,8 +532,12 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun NestedBar(title: String, onBack: () -> Unit) {
-    val colors = vcolors()
+private fun NestedBar(
+    title: String,
+    onBack: () -> Unit,
+    showTitle: Boolean = true,
+    action: @Composable () -> Unit = {},
+) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -562,14 +551,37 @@ private fun NestedBar(title: String, onBack: () -> Unit) {
             onClick = onBack,
             modifier = Modifier.align(Alignment.CenterStart),
         )
+        if (showTitle) {
+            VText(
+                title,
+                size = 16.sp,
+                weight = 600,
+                letterSpacing = (-0.35).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+        Box(Modifier.align(Alignment.CenterEnd)) { action() }
+    }
+}
+
+@Composable
+private fun FollowPill(following: Boolean, onClick: () -> Unit) {
+    val colors = vcolors()
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(100.dp))
+            .background(if (following) colors.field else colors.accent)
+            .clickable(onClickLabel = if (following) tr("unfollow-artist") else tr("follow-artist"), onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         VText(
-            title,
-            size = 16.sp,
+            if (following) tr("following") else tr("follow"),
+            size = 14.sp,
             weight = 600,
-            letterSpacing = (-0.35).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.align(Alignment.Center),
+            color = if (following) colors.fg else Color.White,
+            modifier = Modifier.padding(horizontal = 17.dp, vertical = 8.dp),
         )
     }
 }
@@ -581,7 +593,6 @@ fun LibraryCategoryScreen(
     controller: PlayerController,
     library: Library,
     imports: Imports,
-    home: LoadState<CatalogPage>,
     onBack: () -> Unit,
     onSearchRequest: (String) -> Unit,
     onYmPlaylists: () -> Unit,
@@ -658,15 +669,15 @@ fun LibraryCategoryScreen(
                 }
             }
             "artists" -> {
-                val page = (home as? LoadState.Ready)?.value
-                val cards = remember(page) {
-                    page?.shelves.orEmpty().flatMap { it.entries }.filter { it.artist }
-                        .distinctBy { it.title }
-                }
-                if (page == null) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) { LoadingBlock() }
-                } else if (cards.isEmpty()) {
-                    EmptyState(tr("empty"), "", modifier = Modifier.padding(horizontal = edge))
+                val cards = remember(version) { library.followedArtists().map { it.toCard() } }
+                if (cards.isEmpty()) {
+                    EmptyState(
+                        title = tr("no-followed-artists"),
+                        body = tr("empty-artists"),
+                        actionLabel = tr("search-music"),
+                        onAction = { onSearchRequest("") },
+                        modifier = Modifier.padding(horizontal = edge),
+                    )
                 } else {
                     LazyColumn(
                         Modifier.weight(1f),
@@ -674,23 +685,22 @@ fun LibraryCategoryScreen(
                     ) {
                         item {
                             Box(Modifier.padding(horizontal = edge)) {
-                                TileGrid(cards) { card -> onSearchRequest(card.title) }
+                                TileGrid(cards) { card -> ui.openDetail(card) }
                             }
                         }
                     }
                 }
             }
             "albums" -> {
-                val page = (home as? LoadState.Ready)?.value
-                val cards = remember(page) {
-                    page?.shelves.orEmpty().flatMap { it.entries }
-                        .filter { !it.artist && it.target.isNotBlank() }
-                        .distinctBy { it.target.ifEmpty { it.title } }
-                }
-                if (page == null) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) { LoadingBlock() }
-                } else if (cards.isEmpty()) {
-                    EmptyState(tr("empty"), "", modifier = Modifier.padding(horizontal = edge))
+                val cards = remember(version) { library.savedAlbums().map { it.toCard() } }
+                if (cards.isEmpty()) {
+                    EmptyState(
+                        title = tr("no-saved-albums"),
+                        body = tr("empty-albums"),
+                        actionLabel = tr("search-music"),
+                        onAction = { onSearchRequest("") },
+                        modifier = Modifier.padding(horizontal = edge),
+                    )
                 } else {
                     LazyColumn(
                         Modifier.weight(1f),
@@ -1007,7 +1017,6 @@ fun SearchScreen(
     controller: PlayerController,
     connections: Connections,
     imports: Imports,
-    home: LoadState<CatalogPage>,
     onProfile: () -> Unit,
 ) {
     val colors = vcolors()
@@ -1090,6 +1099,10 @@ fun SearchScreen(
                 }
             }
         }
+        loaded.exceptionOrNull()?.let { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            android.util.Log.w("VynlSearch", "Search failed: ${error.javaClass.simpleName}")
+        }
         results = loaded.fold(
             onSuccess = { LoadState.Ready(it) },
             onFailure = { LoadState.Failed(it.message.orEmpty()) },
@@ -1135,6 +1148,7 @@ fun SearchScreen(
                     color = colors.fg,
                     fontSize = 16.sp,
                     letterSpacing = (-0.3).sp,
+                    fontFamily = VFontFamily,
                 ),
                 cursorBrush = SolidColor(colors.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -1304,6 +1318,7 @@ fun DetailScreen(
     card: Card,
     controller: PlayerController,
     connections: Connections,
+    library: Library,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     onOpenDetail: (Card) -> Unit,
@@ -1320,6 +1335,11 @@ fun DetailScreen(
     val scope = rememberCoroutineScope()
     val token = connections.session
     val version = ui.accountVersion
+    val localVersion = ui.libraryVersion
+    val isAlbum = resolved.isAlbumCard()
+    val saved = remember(localVersion, resolved.target) { library.isAlbumSaved(resolved.target) }
+    val followed = remember(localVersion, resolved.target) { library.isArtistFollowed(resolved.target) }
+    val byline = if (isAlbum) resolved.albumArtistName() else resolved.byline
 
     LaunchedEffect(card.target, version, reload) {
         state = LoadState.Loading
@@ -1330,17 +1350,24 @@ fun DetailScreen(
         state = runCatching {
             val target = if (card.target.startsWith("artist:")) {
                 val name = card.target.removePrefix("artist:").removeSuffix(" - Topic")
-                val candidates = withContext(Dispatchers.IO) {
-                    Music.catalog("lookup:artists:$name", token).shelves.flatMap { it.entries }.filter { it.artist }
-                }
-                val match = candidates.firstOrNull { it.title.equals(name, ignoreCase = true) }
-                    ?: candidates.firstOrNull { name.split(" & ", ", ", " feat. ").any { part -> it.title.equals(part, true) } }
-                    ?: error(tr("empty"))
+                val match = resolveArtist(name, token)
                 resolved = match
                 match.target
             } else card.target
-            val page = withContext(Dispatchers.IO) { Music.catalog("collection:$target", token) }
-            if (target.startsWith("MPRE")) page.albumArt(resolved.image) else page
+            val page = withContext(Dispatchers.IO) {
+                if (target.startsWith("owned-")) {
+                    CatalogPage.tracks(connections.playlist(target.removePrefix("owned-")))
+                } else {
+                    Music.catalog("collection:$target", token)
+                }
+            }
+            if (target.startsWith("MPRE")) {
+                val albumArtist = page.artist.ifBlank { resolved.albumArtistName() }
+                if (albumArtist.isNotBlank()) resolved = resolved.copy(byline = albumArtist)
+                page.albumArt(resolved.image).withArtist(albumArtist)
+            } else if (target.startsWith("UC")) {
+                page.withAllArtistAlbums(target)
+            } else page
         }.fold(
             onSuccess = { LoadState.Ready(it) },
             onFailure = { LoadState.Failed(it.message.orEmpty()) },
@@ -1348,7 +1375,28 @@ fun DetailScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        NestedBar(resolved.title, onBack)
+        NestedBar(resolved.title, onBack, showTitle = !isAlbum) {
+            if (isAlbum) {
+                FieldCircleButton(
+                    icon = if (saved) "check" else "plus",
+                    label = if (saved) tr("remove-album") else tr("save-album"),
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                    onClick = {
+                        library.toggleAlbum(
+                            SavedAlbum(
+                                target = resolved.target,
+                                title = resolved.title,
+                                artist = resolved.albumArtistName().ifBlank { resolved.byline },
+                                image = resolved.image,
+                                kind = resolved.kind,
+                            ),
+                        )
+                        ui.libraryVersion++
+                    },
+                )
+            }
+        }
         when (val current = state) {
             is LoadState.Loading -> Box(Modifier.weight(1f)) { LoadingBlock() }
             is LoadState.Failed -> Box(Modifier.weight(1f)) {
@@ -1393,18 +1441,27 @@ fun DetailScreen(
                                 lineHeight = 27.sp,
                                 textAlign = TextAlign.Center,
                             )
-                            if (resolved.byline.isNotBlank()) {
+                            if (byline.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 VText(
-                                    resolved.byline + if (resolved.byline.isNotBlank()) " ›" else "",
+                                    byline + " ›",
                                     size = 20.sp,
                                     weight = 500,
                                     color = colors.accent,
                                     letterSpacing = (-0.58).sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { ui.openArtist(resolved.byline) },
+                                    modifier = if (resolved.artist) Modifier else Modifier.clickable { ui.openArtist(byline) },
                                 )
+                            }
+                            if (resolved.artist) {
+                                Spacer(Modifier.height(12.dp))
+                                FollowPill(followed) {
+                                    library.toggleArtist(
+                                        FollowedArtist(resolved.target, resolved.title, resolved.image),
+                                    )
+                                    ui.libraryVersion++
+                                }
                             }
                             if (allSongs.isNotEmpty()) {
                                 Spacer(Modifier.height(21.dp))
@@ -1627,6 +1684,7 @@ fun PlaylistDetailScreen(
                                     color = colors.fg,
                                     fontSize = 16.sp,
                                     letterSpacing = (-0.3).sp,
+                                    fontFamily = VFontFamily,
                                 ),
                                 cursorBrush = SolidColor(colors.accent),
                                 decorationBox = { inner ->

@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +77,14 @@ val VLight = VColors(
 val LocalVColors = staticCompositionLocalOf { VDark }
 val LocalVEdge = compositionLocalOf { 18.dp }
 
+val VFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold),
+)
+
 @Composable
 fun vcolors() = LocalVColors.current
 
@@ -90,6 +100,7 @@ fun VynlTheme(light: Boolean, content: @Composable () -> Unit) {
             fontSize = 16.sp,
             lineHeight = 19.5.sp,
             letterSpacing = (-0.36).sp,
+            fontFamily = VFontFamily,
         ),
     ) { content() }
 }
@@ -113,6 +124,7 @@ fun VText(
         modifier = modifier,
         color = color,
         fontSize = size,
+        fontFamily = VFontFamily,
         fontWeight = FontWeight(weight),
         letterSpacing = letterSpacing,
         lineHeight = lineHeight ?: (size * 1.22f),

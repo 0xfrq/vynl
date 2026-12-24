@@ -1,10 +1,13 @@
 package app.vynl
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
@@ -79,6 +82,14 @@ class MainActivity : ComponentActivity(), ServiceConnection {
         bound = true
         connections.restore()
         handleShare(intent)
+    }
+
+    fun ensureBluetoothPermission() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 494)
+        }
     }
 
     override fun onStart() {

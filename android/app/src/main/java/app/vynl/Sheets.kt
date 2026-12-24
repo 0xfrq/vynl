@@ -26,6 +26,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,9 +37,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun SheetHost(
@@ -113,7 +117,7 @@ fun SheetHost(
                 }
                 "output" -> {
                     SheetHeader(tr("audio-output"), ui)
-                    OutputBody(ui)
+                    OutputBody(ui, activity)
                 }
                 "add" -> {
                     SheetHeader(tr("add-to-library"), ui)
@@ -503,9 +507,72 @@ private fun TimerBody(ui: UiState, controller: PlayerController) {
 }
 
 @Composable
-private fun OutputBody(ui: UiState) {
+private fun OutputBody(ui: UiState, activity: MainActivity) {
     val colors = vcolors()
-    SheetOption(icon = "check", label = tr("this-device")) { ui.closeSheet() }
+    val context = LocalContext.current
+    val outputs = remember(context) { AudioOutputs(context) }
+    var tick by remember { mutableIntStateOf(0) }
+    val routes = remember(tick) { outputs.list() }
+    LaunchedEffect(Unit) {
+        activity.ensureBluetoothPermission()
+        while (isActive) {
+            delay(1000)
+            tick++
+        }
+    }
+    val selectedId = routes.firstOrNull { it.selected }?.id ?: routes.firstOrNull { it.speaker }?.id
+    if (routes.isEmpty()) {
+        VText(
+            tr("output-note"),
+            size = 14.sp,
+            color = colors.secondary,
+            lineHeight = 19.6.sp,
+        )
+    } else {
+        for (route in routes) {
+            val label = when {
+                route.speaker -> tr("this-device")
+                route.name.isNotBlank() -> route.name
+                route.bluetooth -> tr("bluetooth-device")
+                else -> tr("audio-output")
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClickLabel = label) {
+                        if (!outputs.select(route.id)) {
+                            ui.showNotice(tr("output-switch-failed"))
+                        } else {
+                            tick++
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                VIcon(if (route.bluetooth) "airplay" else "volume", 22.dp, colors.fg)
+                VText(
+                    label,
+                    size = 17.sp,
+                    weight = 500,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (route.id == selectedId) VIcon("check", 20.dp, colors.accent)
+            }
+        }
+    }
+    if (routes.none { it.bluetooth }) {
+        Spacer(Modifier.height(8.dp))
+        VText(
+            tr("bluetooth-off"),
+            size = 14.sp,
+            color = colors.secondary,
+            lineHeight = 19.6.sp,
+        )
+    }
     Spacer(Modifier.height(10.dp))
     VText(
         tr("output-note"),

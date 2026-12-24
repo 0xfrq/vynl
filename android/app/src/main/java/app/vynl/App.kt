@@ -66,7 +66,6 @@ fun VynlApp(
         val colors = vcolors()
         val scope = rememberCoroutineScope()
         var home by remember { mutableStateOf<LoadState<CatalogPage>>(LoadState.Loading) }
-        var newReleases by remember { mutableStateOf<LoadState<CatalogPage>>(LoadState.Loading) }
         var homeReload by remember { mutableIntStateOf(0) }
         var newReload by remember { mutableIntStateOf(0) }
         val taste = remember(controller.libraryVersion) {
@@ -74,13 +73,16 @@ fun VynlApp(
             val favorites = library.songs("favorites")
             ListeningTaste(history, favorites, (history + favorites).associate { it.id to library.playCount(it) })
         }
-        var radio by remember { mutableStateOf<List<Shelf>>(emptyList()) }
+        val following = remember(ui.libraryVersion) { library.followedArtists() }
+        val savedAlbums = remember(ui.libraryVersion) { library.savedAlbums() }
         var artistReleases by remember { mutableStateOf<List<Card>>(emptyList()) }
-        val newArtists = remember(taste, radio) { releaseArtists(taste, radio) }
+        val newArtists = remember(taste, following, savedAlbums) {
+            newReleaseArtists(taste, following, savedAlbums)
+        }
         var releaseLoading by remember { mutableStateOf(false) }
-        var loadedReleaseKey by remember { mutableStateOf<Triple<List<String>, Int, Int>?>(null) }
-        LaunchedEffect(newArtists, ui.accountVersion, newReload, ui.tab) {
-            val key = Triple(newArtists, ui.accountVersion, newReload)
+        var loadedReleaseKey by remember { mutableStateOf<ReleaseKey?>(null) }
+        LaunchedEffect(newArtists, ui.accountVersion, newReload, ui.libraryVersion, ui.tab) {
+            val key = ReleaseKey(newArtists, ui.accountVersion, newReload, ui.libraryVersion)
             if (ui.tab != "new" || newArtists.isEmpty() || loadedReleaseKey == key) return@LaunchedEffect
             releaseLoading = true
             try {
@@ -89,24 +91,6 @@ fun VynlApp(
             } finally {
                 releaseLoading = false
             }
-        }
-        val rankedNew = remember(newReleases, taste, radio) {
-            when (val feed = newReleases) {
-                is LoadState.Ready -> {
-                    val cards = releaseRanking(feed.value.shelves.flatMap { it.entries }, taste, radio)
-                    LoadState.Ready(feed.value.copy(shelves = listOf(Shelf(tr("new-releases"), cards))))
-                }
-                else -> feed
-            }
-        }
-        LaunchedEffect(taste.seeds, homeReload) {
-            radio = relatedMusic(taste.seeds)
-        }
-        val personalHome = remember(home, taste, radio) {
-            val base = (home as? LoadState.Ready)?.value
-            if (base != null || taste.seeds.isNotEmpty()) {
-                LoadState.Ready(personalizeHome(base ?: CatalogPage(emptyList()), taste, radio))
-            } else home
         }
 
         SideEffect {
@@ -122,18 +106,15 @@ fun VynlApp(
             insets.isAppearanceLightNavigationBars = darkIcons
         }
 
-        LaunchedEffect(ui.accountVersion, homeReload) {
-            home = LoadState.Loading
-            home = runCatching { loadHomeFeed(connections) }.fold(
+        LaunchedEffect(
+            ui.accountVersion, ui.libraryVersion, homeReload,
+            taste.preferredArtists, taste.seeds.map { it.id },
+        ) {
+            if (home !is LoadState.Ready) home = LoadState.Loading
+            val previous = home
+            home = runCatching { homeFeed(connections, taste, following, savedAlbums, library) }.fold(
                 onSuccess = { LoadState.Ready(it) },
-                onFailure = { LoadState.Failed(it.message.orEmpty()) },
-            )
-        }
-        LaunchedEffect(ui.accountVersion, newReload) {
-            newReleases = LoadState.Loading
-            newReleases = runCatching { loadNewFeed(connections) }.fold(
-                onSuccess = { LoadState.Ready(it) },
-                onFailure = { LoadState.Failed(it.message.orEmpty()) },
+                onFailure = { if (previous is LoadState.Ready) previous else LoadState.Failed(it.message.orEmpty()) },
             )
         }
         LaunchedEffect(ui.expanded, controller.state.song) {
@@ -212,8 +193,6 @@ fun VynlApp(
                 imports = imports,
                 library = library,
                 home = home,
-                personalHome = personalHome,
-                newReleases = rankedNew,
                 artistReleases = artistReleases,
                 releaseLoading = releaseLoading,
                 onProfile = { ui.sheet = "profile" },
@@ -222,7 +201,6 @@ fun VynlApp(
                     newReload++
                     homeReload++
                 },
-                onLoadMore = ::loadMoreHome,
                 onOpenSearch = ::openSearch,
                 onMiniDrag = { pixels ->
                     playerDragging = true
@@ -247,6 +225,7 @@ fun VynlApp(
                         onVerticalDragEnd = { collapse ->
                             if (collapse) closePlayer() else playerDragging = false
                         },
+                        onStartRadio = { activity.startRadio(it) },
                     )
                 }
             }
@@ -270,6 +249,13 @@ fun VynlApp(
     }
 }
 
+private data class ReleaseKey(
+    val artists: List<String>,
+    val account: Int,
+    val reload: Int,
+    val profile: Int,
+)
+
 @Composable
 private fun MainShell(
     ui: UiState,
@@ -278,14 +264,11 @@ private fun MainShell(
     imports: Imports,
     library: Library,
     home: LoadState<CatalogPage>,
-    personalHome: LoadState<CatalogPage>,
-    newReleases: LoadState<CatalogPage>,
     artistReleases: List<Card>,
     releaseLoading: Boolean,
     onProfile: () -> Unit,
     onHomeReload: () -> Unit,
     onNewReload: () -> Unit,
-    onLoadMore: () -> Unit,
     onOpenSearch: (String) -> Unit,
     onMiniDrag: (Float) -> Unit,
     onMiniDragEnd: (Boolean) -> Unit,
@@ -348,19 +331,18 @@ private fun MainShell(
                         card = detail,
                         controller = controller,
                         connections = connections,
+                        library = library,
                         onBack = { ui.detailStack = ui.detailStack.dropLast(1) },
                         onSearch = onOpenSearch,
                         onOpenDetail = { ui.openDetail(it) },
                     )
                     destination.tab == "new" -> NewScreen(
                         ui = ui,
-                        newReleases = newReleases,
                         artistReleases = artistReleases,
                         releaseLoading = releaseLoading,
                         controller = controller,
                         connections = connections,
                         onProfile = onProfile,
-                        onRefresh = onNewReload,
                     )
                     destination.tab == "library" && destination.libraryView != "main" -> LibraryCategoryScreen(
                         ui = ui,
@@ -368,7 +350,6 @@ private fun MainShell(
                         controller = controller,
                         library = library,
                         imports = imports,
-                        home = home,
                         onBack = { ui.libraryView = "main" },
                         onSearchRequest = onOpenSearch,
                         onYmPlaylists = { connections.library() },
@@ -387,18 +368,16 @@ private fun MainShell(
                         controller = controller,
                         connections = connections,
                         imports = imports,
-                        home = home,
                         onProfile = onProfile,
                     )
                     else -> HomeScreen(
                         ui = ui,
-                        home = personalHome,
+                        home = home,
                         controller = controller,
                         connections = connections,
                         library = library,
                         onProfile = onProfile,
                         onRefresh = onHomeReload,
-                        onLoadMore = onLoadMore,
                         onOpenLiked = { title, songs ->
                             ui.openPlaylist(
                                 PlaylistPage(

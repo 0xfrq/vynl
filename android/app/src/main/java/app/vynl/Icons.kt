@@ -55,6 +55,7 @@ private val icons = mapOf(
     "mix" to IconSpec("M14 8A6.5 6.5 0 1 0 14 16M23 12a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0m-6.5-.1v.2"),
     "mute" to IconSpec("M2 10h3l5-4v12l-5-4H2Z", stroke = 1.4f),
     "volume" to IconSpec("M2 10h3l5-4v12l-5-4H2ZM14 9a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12m3-15a14 14 0 0 1 0 18", stroke = 1.4f),
+    "wave" to IconSpec("M2 12h2.5l1.5-5 3 11 3-14 3 10 2-2H22", stroke = 1.5f),
     "playlist" to IconSpec("M2 5h10M2 10h10M2 15h7m8-10v13c0 4-7 4-7 1q0-2 7-3M17 5l5-1v4l-5 1"),
     "albums" to IconSpec("M7 3h10M5 6h14M5 9h14q2 0 2 2v9q0 2-2 2H5q-2 0-2-2v-9q0-2 2-2z"),
     "artist" to IconSpec("M10 4a4 4 0 1 1 0 8 4 4 0 1 1 0-8ZM2 21c0-10 16-10 16 0H2ZM17 4q5 3 0 7m1 3q4 2 4 6"),

@@ -87,6 +87,14 @@ pub fn request(arg: &str, settings: &str) -> Option<Value> {
                 ("browse", body)
             }
             "collection" if valid_browse_id(value) => ("browse", json!({"browseId":value})),
+            "genre" if !value.is_empty() && value.len() <= 512 => (
+                "browse",
+                json!({"browseId":"FEmusic_moods_and_genres_category","params":value}),
+            ),
+            "discography" if valid_browse_id(value) => (
+                "browse",
+                json!({"browseId":value,"params":"ggMIegYIARoCAQI%3D"}),
+            ),
             "more" => ("browse", json!({"continuation":value})),
             "more-search" => ("search", json!({"continuation":value})),
             "suggest" => ("music/get_search_suggestions", json!({"input":value})),

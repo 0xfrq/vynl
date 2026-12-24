@@ -8,7 +8,8 @@ import kotlinx.coroutines.coroutineScope
 import java.text.Normalizer
 import java.util.Locale
 
-private const val AUDIO = "MUSIC_VIDEO_TYPE_ATV"
+internal const val AUDIO_KIND = "MUSIC_VIDEO_TYPE_ATV"
+private const val AUDIO = AUDIO_KIND
 private const val VIDEO = "MUSIC_VIDEO_TYPE_OMV"
 private const val OFFICIAL_SOURCE = "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"
 private const val ARTIST = "MUSIC_PAGE_TYPE_ARTIST"
@@ -161,6 +162,17 @@ internal fun officialSearchGroups(query: String, filter: String, all: List<Card>
     return groups.filter { it.cards.isNotEmpty() }
 }
 
+internal fun officialGenreCards(page: CatalogPage): List<Card> {
+    val shelf = page.shelves.maxByOrNull { shelf -> shelf.entries.count { it.track != null } }
+        ?: return emptyList()
+    val seen = mutableSetOf<String>()
+    return shelf.entries.filter { card ->
+        val track = card.track
+        track != null && (card.officialAudio() || card.officialVideo()) &&
+            !card.isDerivative("") && seen.add(track.id)
+    }.take(18)
+}
+
 class SearchCache {
     private val pages = LinkedHashMap<String, CatalogPage>(16, 0.75f, true)
 
@@ -177,6 +189,9 @@ suspend fun loadOfficialSearch(query: String, filter: String, token: String?, ca
         runCatching {
             val key = "$type:$query"
             cache.get(key) ?: Music.catalog("lookup:$key", token).also { cache.put(key, it) }
+        }.onFailure { error ->
+            val reason = if (error is HttpFailure) "HTTP ${error.status}" else error.javaClass.simpleName
+            android.util.Log.w("VynlSearch", "$type: $reason")
         }
     }
     val all = fetch("all")
